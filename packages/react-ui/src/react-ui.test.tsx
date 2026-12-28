@@ -1,4 +1,6 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createChatClient } from "@chathouse/chat-core";
 import {
@@ -770,5 +772,301 @@ describe("@chathouse/react-ui drop-in components", () => {
     expect(screen.queryByPlaceholderText(/Reply to/)).toBeNull();
 
     client.destroy();
+  });
+
+  it("reveals touch message actions on bubble tap, opens menu on long-press, and ignores desktop mouse clicks", () => {
+    vi.useFakeTimers();
+    const client = createChatClient({
+      baseUrl: "https://mock.chathouse.local",
+      session: { token: "tok" },
+      userId: "me",
+      options: {
+        autoConnect: false,
+        autoJoinConversationsInBackground: false,
+        tabHiddenDowngradeDelayMs: 0,
+      },
+      platform: { fetch: async () => new Response("{}", { status: 200 }) },
+    });
+
+    getChatClientStore(client).update(
+      [CHAT_TOPICS.conversations, CHAT_TOPICS.messages("10")],
+      (s) => {
+        const conversationsById = {
+          "10": {
+            channelId: "10",
+            channelType: "dm" as const,
+            name: null,
+            displayTitle: "Taylor Chen",
+            isPublic: false,
+            metadata: {},
+            createdAt: 1_700_000_000_000,
+            otherUser: {
+              userId: "taylor",
+              displayName: "Taylor Chen",
+              avatarUrl: null,
+              isOnline: true,
+              joinedAt: 1_700_000_000_000,
+              lastReceivedMessageId: null,
+              lastReadMessageId: null,
+            },
+            lastReceivedMessageId: null,
+            lastReadMessageId: null,
+            lastMessage: null,
+            unreadCount: 0,
+            hasUnread: false,
+            mutedUntil: null,
+          },
+        };
+        const tl = createEmptyTimeline();
+        tl.initialized = true;
+        tl.messageIds = ["501", "502"];
+        return {
+          ...s,
+          conversationsById,
+          sortedConversationIds:
+            sortConversationIdsByActivity(conversationsById),
+          inbox: { ...s.inbox, initialized: true },
+          timelines: { "10": tl },
+          messagesById: {
+            "501": {
+              id: "501",
+              channelId: "10",
+              senderId: "taylor",
+              content: "How're you doing?",
+              createdAt: 1_700_000_001_000,
+              editedAt: null,
+              deletedAt: null,
+              attachments: [],
+              metadata: {},
+              replyToId: null,
+              forwardedFrom: null,
+            },
+            "502": {
+              id: "502",
+              channelId: "10",
+              senderId: "me",
+              content: "Doing great!",
+              createdAt: 1_700_000_002_000,
+              editedAt: null,
+              deletedAt: null,
+              attachments: [],
+              metadata: {},
+              replyToId: "501",
+              forwardedFrom: null,
+            },
+          },
+        };
+      },
+    );
+
+    try {
+      const { container } = render(
+        <ChatProvider client={client}>
+          <ChatApp initialChannelId="10" />
+        </ChatProvider>,
+      );
+
+      const dispatchPointer = (
+        el: Element,
+        type: "pointerdown" | "pointermove" | "pointerup",
+        init: {
+          pointerId: number;
+          pointerType: "touch" | "mouse";
+          clientX: number;
+          clientY: number;
+        },
+      ) => {
+        const evt = new MouseEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          clientX: init.clientX,
+          clientY: init.clientY,
+          button: 0,
+          buttons: type === "pointerup" ? 0 : 1,
+        });
+        Object.defineProperty(evt, "pointerId", { value: init.pointerId });
+        Object.defineProperty(evt, "pointerType", { value: init.pointerType });
+        fireEvent(el, evt);
+      };
+
+      const msg1 = container.querySelector(
+        '[data-ch-message][data-message-id="501"]',
+      ) as HTMLElement;
+      const msg2 = container.querySelector(
+        '[data-ch-message][data-message-id="502"]',
+      ) as HTMLElement;
+      const bubble1 = msg1.querySelector(".ch-message-bubble") as HTMLElement;
+      const bubble2 = msg2.querySelector(".ch-message-bubble") as HTMLElement;
+
+      // Both messages start clean at rest.
+      expect(msg1.getAttribute("data-active")).toBe("false");
+      expect(msg2.getAttribute("data-active")).toBe("false");
+
+      // Desktop mouse click does not toggle touch-active state.
+      dispatchPointer(bubble1, "pointerdown", {
+        pointerId: 1,
+        pointerType: "mouse",
+        clientX: 40,
+        clientY: 40,
+      });
+      dispatchPointer(bubble1, "pointerup", {
+        pointerId: 1,
+        pointerType: "mouse",
+        clientX: 40,
+        clientY: 40,
+      });
+      expect(msg1.getAttribute("data-active")).toBe("false");
+
+      // Single touch tap reveals actions for msg1.
+      dispatchPointer(bubble1, "pointerdown", {
+        pointerId: 2,
+        pointerType: "touch",
+        clientX: 40,
+        clientY: 40,
+      });
+      dispatchPointer(bubble1, "pointerup", {
+        pointerId: 2,
+        pointerType: "touch",
+        clientX: 41,
+        clientY: 41,
+      });
+      expect(msg1.getAttribute("data-active")).toBe("true");
+      expect(msg2.getAttribute("data-active")).toBe("false");
+
+      // Touch tap on msg2 switches active state exclusively to msg2.
+      dispatchPointer(bubble2, "pointerdown", {
+        pointerId: 3,
+        pointerType: "touch",
+        clientX: 120,
+        clientY: 120,
+      });
+      dispatchPointer(bubble2, "pointerup", {
+        pointerId: 3,
+        pointerType: "touch",
+        clientX: 120,
+        clientY: 120,
+      });
+      expect(msg1.getAttribute("data-active")).toBe("false");
+      expect(msg2.getAttribute("data-active")).toBe("true");
+
+      // Tapping an interactive reply quote inside msg2 does not toggle msg2 off via bubble tap.
+      const quoteBtn = msg2.querySelector(
+        "[data-ch-reply-preview]",
+      ) as HTMLElement;
+      dispatchPointer(quoteBtn, "pointerdown", {
+        pointerId: 4,
+        pointerType: "touch",
+        clientX: 120,
+        clientY: 110,
+      });
+      dispatchPointer(quoteBtn, "pointerup", {
+        pointerId: 4,
+        pointerType: "touch",
+        clientX: 120,
+        clientY: 110,
+      });
+      expect(msg2.getAttribute("data-active")).toBe("true");
+
+      // Scrolling the message list dismisses touch-active state.
+      const list = container.querySelector(".ch-message-list") as HTMLElement;
+      fireEvent.scroll(list);
+      expect(msg2.getAttribute("data-active")).toBe("false");
+
+      // Tapping msg1 then pressing Escape dismisses it.
+      dispatchPointer(bubble1, "pointerdown", {
+        pointerId: 5,
+        pointerType: "touch",
+        clientX: 40,
+        clientY: 40,
+      });
+      dispatchPointer(bubble1, "pointerup", {
+        pointerId: 5,
+        pointerType: "touch",
+        clientX: 40,
+        clientY: 40,
+      });
+      expect(msg1.getAttribute("data-active")).toBe("true");
+      fireEvent.keyDown(document, { key: "Escape" });
+      expect(msg1.getAttribute("data-active")).toBe("false");
+
+      // Moving finger beyond slop cancels long-press so menu does NOT open.
+      dispatchPointer(bubble1, "pointerdown", {
+        pointerId: 6,
+        pointerType: "touch",
+        clientX: 40,
+        clientY: 40,
+      });
+      dispatchPointer(bubble1, "pointermove", {
+        pointerId: 6,
+        pointerType: "touch",
+        clientX: 40,
+        clientY: 60,
+      });
+      act(() => {
+        vi.advanceTimersByTime(500);
+      });
+      expect(msg1.getAttribute("data-actions-open")).toBe("false");
+      expect(document.querySelector("[data-ch-actions-menu]")).toBeNull();
+      dispatchPointer(bubble1, "pointerup", {
+        pointerId: 6,
+        pointerType: "touch",
+        clientX: 40,
+        clientY: 60,
+      });
+
+      // Stationary touch long-press opens the actions dropdown menu directly and suppresses native contextmenu.
+      dispatchPointer(bubble1, "pointerdown", {
+        pointerId: 7,
+        pointerType: "touch",
+        clientX: 40,
+        clientY: 40,
+      });
+      act(() => {
+        vi.advanceTimersByTime(430);
+      });
+      expect(msg1.getAttribute("data-actions-open")).toBe("true");
+      expect(msg1.getAttribute("data-active")).toBe("true");
+      expect(document.querySelector("[data-ch-actions-menu]")).not.toBeNull();
+
+      const ctxEvt = new MouseEvent("contextmenu", {
+        bubbles: true,
+        cancelable: true,
+      });
+      bubble1.dispatchEvent(ctxEvt);
+      expect(ctxEvt.defaultPrevented).toBe(true);
+
+      // Lifting finger keeps the opened menu intact.
+      dispatchPointer(bubble1, "pointerup", {
+        pointerId: 7,
+        pointerType: "touch",
+        clientX: 40,
+        clientY: 40,
+      });
+      expect(msg1.getAttribute("data-actions-open")).toBe("true");
+      expect(document.querySelector("[data-ch-actions-menu]")).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+      client.destroy();
+    }
+  });
+
+  it("declares touch tool-hiding rules after .ch-icon-btn and scopes hover reveal to fine pointers in styles.css", () => {
+    const css = readFileSync(resolve(__dirname, "styles.css"), "utf8");
+    const iconBtnIdx = css.indexOf(".ch-icon-btn {");
+    const touchQueryIdx = css.indexOf("@media (hover: none), (pointer: coarse)");
+    const desktopHideIdx = css.indexOf(
+      ".ch-message-tools .ch-message-tool-desktop",
+    );
+    const fineHoverIdx = css.indexOf(
+      "@media (hover: hover) and (pointer: fine)",
+    );
+
+    expect(iconBtnIdx).toBeGreaterThan(-1);
+    expect(touchQueryIdx).toBeGreaterThan(iconBtnIdx);
+    expect(desktopHideIdx).toBeGreaterThan(touchQueryIdx);
+    expect(fineHoverIdx).toBeGreaterThan(-1);
+    expect(css).not.toMatch(
+      /^\.ch-message:hover \.ch-message-tools/m,
+    );
   });
 });

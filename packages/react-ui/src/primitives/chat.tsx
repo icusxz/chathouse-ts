@@ -13,6 +13,7 @@ import {
   type FormEvent,
   type HTMLAttributes,
   type KeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent,
   type ReactNode,
 } from "react";
@@ -73,6 +74,11 @@ export interface ChatRoomContextValue {
   latestConfirmedMessageId: string | null;
   setLatestConfirmedMessageId: (id: string | null) => void;
   highlightedMessageId: string | null;
+  /** Message ID currently selected via touch tap to reveal its action trigger. */
+  activeMessageId: string | null;
+  setActiveMessageId: (
+    id: string | null | ((prev: string | null) => string | null),
+  ) => void;
   jumpToMessage: (messageId: string) => void;
   scrollToBottom: (behavior?: ScrollBehavior) => void;
   registerMessageElement: (messageId: string, node: HTMLElement | null) => void;
@@ -92,6 +98,16 @@ export function useChatRoomContext(): ChatRoomContextValue {
 }
 
 const ChatMessageContext = createContext<ChatMessage | null>(null);
+
+interface ChatMessageActionsControl {
+  actionsOpen: boolean;
+  setActionsOpen: (open: boolean) => void;
+  setReactionPickerOpen: (open: boolean) => void;
+  registerActionsMenu: (mounted: boolean) => void;
+}
+
+const ChatMessageActionsControlContext =
+  createContext<ChatMessageActionsControl | null>(null);
 
 export function useChatMessageContext(): ChatMessage {
   const msg = useContext(ChatMessageContext);
@@ -179,6 +195,7 @@ export const ChatRoomPrimitive = forwardRef<
   const [highlightedMessageId, setHighlightedMessageId] = useState<
     string | null
   >(null);
+  const [activeMessageId, setActiveMessageId] = useState<string | null>(null);
 
   const onAtBottomChangeRef = useRef(onAtBottomChange);
   onAtBottomChangeRef.current = onAtBottomChange;
@@ -224,9 +241,42 @@ export const ChatRoomPrimitive = forwardRef<
         if (deletedChId !== channelId) return;
         setReplyToState((cur) => (cur?.id === messageId ? null : cur));
         setEditingMessageState((cur) => (cur?.id === messageId ? null : cur));
+        setActiveMessageId((cur) => (cur === messageId ? null : cur));
       },
     );
   }, [client, channelId]);
+
+  // Dismiss touch-revealed message actions on outside pointerdown or Escape.
+  useEffect(() => {
+    if (!activeMessageId || typeof document === "undefined") return;
+    const escapedId = activeMessageId.replace(/"/g, '\\"');
+    const onPointerDownOutside = (e: globalThis.PointerEvent) => {
+      const target =
+        e.target instanceof Element
+          ? e.target
+          : ((e.target as Node | null)?.parentElement ?? null);
+      if (!target) return;
+      if (
+        target.closest(
+          `[data-ch-message][data-message-id="${escapedId}"], [data-ch-actions-menu], [data-ch-reaction-popover]`,
+        )
+      ) {
+        return;
+      }
+      setActiveMessageId(null);
+    };
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setActiveMessageId(null);
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDownOutside, true);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDownOutside, true);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [activeMessageId]);
 
   // Clear draft reply/edit targets and highlight state when switching channels.
   useEffect(() => {
@@ -236,6 +286,7 @@ export const ChatRoomPrimitive = forwardRef<
     setUnseenBelowCount(0);
     setLatestConfirmedMessageId(null);
     setHighlightedMessageId(null);
+    setActiveMessageId(null);
     messageNodesRef.current.clear();
     if (highlightTimerRef.current) {
       clearTimeout(highlightTimerRef.current);
@@ -306,6 +357,8 @@ export const ChatRoomPrimitive = forwardRef<
       latestConfirmedMessageId,
       setLatestConfirmedMessageId,
       highlightedMessageId,
+      activeMessageId,
+      setActiveMessageId,
       jumpToMessage,
       scrollToBottom,
       registerMessageElement,
@@ -320,6 +373,7 @@ export const ChatRoomPrimitive = forwardRef<
       unseenBelowCount,
       latestConfirmedMessageId,
       highlightedMessageId,
+      activeMessageId,
       jumpToMessage,
       scrollToBottom,
       registerMessageElement,
@@ -396,6 +450,7 @@ export const ChatMessageListPrimitive = forwardRef<
     unseenBelowCount,
     setUnseenBelowCount,
     setLatestConfirmedMessageId,
+    setActiveMessageId,
     registerScrollToBottom,
   } = useChatRoomContext();
   const {
@@ -521,6 +576,7 @@ export const ChatMessageListPrimitive = forwardRef<
       if (nextAtBottom) {
         setUnseenBelowCount(0);
       }
+      setActiveMessageId((cur) => (cur ? null : cur));
       if (
         autoLoadOlderThresholdPx > 0 &&
         el.scrollTop <= autoLoadOlderThresholdPx &&
@@ -537,6 +593,7 @@ export const ChatMessageListPrimitive = forwardRef<
       isAtBottom,
       setIsAtBottom,
       setUnseenBelowCount,
+      setActiveMessageId,
       autoLoadOlderThresholdPx,
       hasOlder,
       isLoadingOlder,
@@ -584,12 +641,18 @@ export const ChatMessageListPrimitive = forwardRef<
 const SWIPE_LOCK_THRESHOLD_PX = 14;
 const SWIPE_REPLY_THRESHOLD_PX = 44;
 const SWIPE_REPLY_MAX_PX = 64;
+const TOUCH_TAP_SLOP_PX = 10;
+const LONG_PRESS_DURATION_MS = 420;
+const INTERACTIVE_TARGET_SELECTOR =
+  'button, a, textarea, input, select, audio, video, [role="button"], [role="slider"], [role="menuitem"], [data-ch-reply-preview], [data-ch-message-tools]';
 
 export interface ChatMessagePrimitiveProps extends HTMLAttributes<HTMLElement> {
   message: ChatMessage;
   asChild?: boolean;
   /** Enable slide-right-to-reply gesture on non-deleted messages (default `true`). */
   enableSwipeToReply?: boolean;
+  /** Enable touch tap-to-reveal and long-press message actions on touch/pen devices (default `true`). */
+  enableTouchActions?: boolean;
 }
 
 export const ChatMessagePrimitive = forwardRef<
@@ -600,20 +663,34 @@ export const ChatMessagePrimitive = forwardRef<
     message,
     asChild = false,
     enableSwipeToReply = true,
+    enableTouchActions = true,
     children,
     style,
     onPointerDown,
     onPointerMove,
     onPointerUp,
     onPointerCancel,
+    onContextMenu,
+    onClickCapture,
     ...rest
   },
   ref,
 ) {
-  const { highlightedMessageId, registerMessageElement, setReplyTo } =
-    useChatRoomContext();
+  const {
+    highlightedMessageId,
+    activeMessageId,
+    setActiveMessageId,
+    registerMessageElement,
+    setReplyTo,
+  } = useChatRoomContext();
   const [swipeX, setSwipeX] = useState(0);
   const [isSwiping, setIsSwiping] = useState(false);
+  const [actionsOpen, setActionsOpenState] = useState(false);
+  const [reactionPickerOpen, setReactionPickerOpen] = useState(false);
+  const hasActionsMenuRef = useRef(false);
+  const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const suppressContextMenuUntilRef = useRef(0);
+  const suppressClickUntilRef = useRef(0);
   const swipeRef = useRef<{
     pointerId: number;
     pointerType: string;
@@ -622,7 +699,42 @@ export const ChatMessagePrimitive = forwardRef<
     locked: "horizontal" | "vertical" | null;
     offset: number;
     vibrated: boolean;
+    moved: boolean;
+    longPressed: boolean;
   } | null>(null);
+
+  const clearLongPressTimer = useCallback(() => {
+    if (longPressTimerRef.current) {
+      clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => clearLongPressTimer, [clearLongPressTimer]);
+
+  const setActionsOpen = useCallback(
+    (open: boolean) => {
+      setActionsOpenState(open);
+      if (!open) {
+        setActiveMessageId((cur) => (cur === message.id ? null : cur));
+      }
+    },
+    [message.id, setActiveMessageId],
+  );
+
+  const registerActionsMenu = useCallback((mounted: boolean) => {
+    hasActionsMenuRef.current = mounted;
+  }, []);
+
+  const actionsControl = useMemo<ChatMessageActionsControl>(
+    () => ({
+      actionsOpen,
+      setActionsOpen,
+      setReactionPickerOpen,
+      registerActionsMenu,
+    }),
+    [actionsOpen, setActionsOpen, registerActionsMenu],
+  );
 
   const setRefs = useCallback(
     (node: HTMLElement | null) => {
@@ -638,40 +750,79 @@ export const ChatMessagePrimitive = forwardRef<
     !message.isDeleted &&
     message.status !== "sending" &&
     message.status !== "uploading";
+  const canTouchActions = enableTouchActions && !message.isDeleted;
 
   const handlePointerDown = (e: PointerEvent<HTMLElement>) => {
     onPointerDown?.(e);
-    if (!canSwipe) return;
-    if (
-      e.pointerType !== "touch" &&
-      e.pointerType !== "pen" &&
-      !(e.pointerType === "mouse" && e.button === 0)
-    ) {
+    if (!canSwipe && !canTouchActions) return;
+    const isTouchOrPen = e.pointerType === "touch" || e.pointerType === "pen";
+    const isPrimaryMouse = e.pointerType === "mouse" && e.button === 0;
+    if (!isTouchOrPen && !(canSwipe && isPrimaryMouse)) {
       return;
     }
-    const target = e.target as HTMLElement | null;
-    if (
-      target?.closest(
-        'button, a, textarea, input, audio, [role="slider"], [role="menuitem"]',
-      )
-    ) {
+    const target =
+      e.target instanceof Element
+        ? e.target
+        : ((e.target as Node | null)?.parentElement ?? null);
+    if (target?.closest(INTERACTIVE_TARGET_SELECTOR)) {
       return;
     }
-    swipeRef.current = {
+    // Cancel any previous pointer sequence (e.g. second finger for pinch-zoom).
+    if (swipeRef.current && swipeRef.current.pointerId !== e.pointerId) {
+      clearLongPressTimer();
+      swipeRef.current = null;
+      setIsSwiping(false);
+      setSwipeX(0);
+      return;
+    }
+    clearLongPressTimer();
+    const state = {
       pointerId: e.pointerId,
       pointerType: e.pointerType,
       startX: e.clientX,
       startY: e.clientY,
-      locked: null,
+      locked: null as "horizontal" | "vertical" | null,
       offset: 0,
       vibrated: false,
+      moved: false,
+      longPressed: false,
     };
+    swipeRef.current = state;
+
+    if (isTouchOrPen && canTouchActions) {
+      longPressTimerRef.current = setTimeout(() => {
+        longPressTimerRef.current = null;
+        if (swipeRef.current !== state || state.moved || state.locked) return;
+        state.longPressed = true;
+        const now = Date.now();
+        suppressContextMenuUntilRef.current = now + 800;
+        suppressClickUntilRef.current = now + 800;
+        if (typeof window !== "undefined") {
+          window.getSelection?.()?.removeAllRanges();
+        }
+        if (
+          typeof navigator !== "undefined" &&
+          typeof navigator.vibrate === "function"
+        ) {
+          try {
+            navigator.vibrate(12);
+          } catch {
+            // ignore
+          }
+        }
+        setActiveMessageId(message.id);
+        if (hasActionsMenuRef.current) {
+          setActionsOpenState(true);
+        }
+      }, LONG_PRESS_DURATION_MS);
+    }
   };
 
   const handlePointerMove = (e: PointerEvent<HTMLElement>) => {
     onPointerMove?.(e);
     const s = swipeRef.current;
     if (!s || s.pointerId !== e.pointerId) return;
+    if (s.longPressed) return;
     if (s.pointerType === "mouse" && (e.buttons & 1) === 0) {
       finishSwipe(e, true);
       return;
@@ -679,13 +830,26 @@ export const ChatMessagePrimitive = forwardRef<
     const dx = e.clientX - s.startX;
     const dy = e.clientY - s.startY;
 
+    if (
+      !s.moved &&
+      (Math.abs(dx) > TOUCH_TAP_SLOP_PX || Math.abs(dy) > TOUCH_TAP_SLOP_PX)
+    ) {
+      s.moved = true;
+      clearLongPressTimer();
+    }
+
+    if (!canSwipe) return;
+
     if (!s.locked) {
       if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) {
         s.locked = "vertical";
+        clearLongPressTimer();
         return;
       }
       if (dx > SWIPE_LOCK_THRESHOLD_PX && dx > Math.abs(dy) * 1.4) {
         s.locked = "horizontal";
+        s.moved = true;
+        clearLongPressTimer();
         setIsSwiping(true);
         try {
           e.currentTarget.setPointerCapture?.(e.pointerId);
@@ -729,6 +893,7 @@ export const ChatMessagePrimitive = forwardRef<
     const s = swipeRef.current;
     if (!s || s.pointerId !== e.pointerId) return;
     swipeRef.current = null;
+    clearLongPressTimer();
     try {
       if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
         e.currentTarget.releasePointerCapture(e.pointerId);
@@ -740,10 +905,26 @@ export const ChatMessagePrimitive = forwardRef<
       !cancelled &&
       s.locked === "horizontal" &&
       s.offset >= SWIPE_REPLY_THRESHOLD_PX;
+    const isTouchTap =
+      !cancelled &&
+      canTouchActions &&
+      (s.pointerType === "touch" || s.pointerType === "pen") &&
+      !s.moved &&
+      !s.longPressed &&
+      s.locked === null;
+
     setIsSwiping(false);
     setSwipeX(0);
     if (shouldReply) {
       setReplyTo(message);
+    } else if (isTouchTap) {
+      const selectedText =
+        typeof window !== "undefined"
+          ? (window.getSelection?.()?.toString().trim() ?? "")
+          : "";
+      if (!selectedText) {
+        setActiveMessageId((cur) => (cur === message.id ? null : message.id));
+      }
     }
   };
 
@@ -757,8 +938,26 @@ export const ChatMessagePrimitive = forwardRef<
     finishSwipe(e, true);
   };
 
+  const handleContextMenu = (e: ReactMouseEvent<HTMLElement>) => {
+    onContextMenu?.(e);
+    if (Date.now() < suppressContextMenuUntilRef.current) {
+      e.preventDefault();
+    }
+  };
+
+  const handleClickCapture = (e: ReactMouseEvent<HTMLElement>) => {
+    onClickCapture?.(e);
+    if (Date.now() < suppressClickUntilRef.current) {
+      suppressClickUntilRef.current = 0;
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  };
+
   const Comp = asChild ? Slot.Root : "article";
   const isHighlighted = highlightedMessageId === message.id;
+  const isTouchActive = activeMessageId === message.id;
+  const hasOpenMenu = actionsOpen || reactionPickerOpen;
   const swipeProgress = Math.min(1, swipeX / SWIPE_REPLY_THRESHOLD_PX);
   const swipeReady = swipeX >= SWIPE_REPLY_THRESHOLD_PX;
   const mergedStyle =
@@ -771,40 +970,46 @@ export const ChatMessagePrimitive = forwardRef<
 
   return (
     <ChatMessageContext.Provider value={message}>
-      <Comp
-        ref={setRefs as React.Ref<HTMLDivElement>}
-        data-ch-message=""
-        data-message-id={message.id}
-        data-mine={message.isMine ? "true" : "false"}
-        data-status={message.status}
-        data-deleted={message.isDeleted ? "true" : "false"}
-        data-edited={message.editedAt ? "true" : "false"}
-        data-forwarded={message.forwardedFrom ? "true" : "false"}
-        data-highlighted={isHighlighted ? "true" : "false"}
-        data-has-reactions={message.reactions.length > 0 ? "true" : "false"}
-        data-swiping={isSwiping ? "true" : "false"}
-        style={mergedStyle}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
-        onPointerCancel={handlePointerCancel}
-        {...rest}
-      >
-        {!asChild && swipeX > 0 ? (
-          <span
-            data-ch-swipe-indicator=""
-            data-ready={swipeReady ? "true" : "false"}
-            aria-hidden="true"
-            style={{
-              opacity: Math.max(0.25, swipeProgress),
-              transform: `translate3d(${-swipeX}px, -50%, 0) scale(${0.75 + swipeProgress * 0.25})`,
-            }}
-          >
-            <ReplyIcon size={14} />
-          </span>
-        ) : null}
-        {children}
-      </Comp>
+      <ChatMessageActionsControlContext.Provider value={actionsControl}>
+        <Comp
+          ref={setRefs as React.Ref<HTMLDivElement>}
+          data-ch-message=""
+          data-message-id={message.id}
+          data-mine={message.isMine ? "true" : "false"}
+          data-status={message.status}
+          data-deleted={message.isDeleted ? "true" : "false"}
+          data-edited={message.editedAt ? "true" : "false"}
+          data-forwarded={message.forwardedFrom ? "true" : "false"}
+          data-highlighted={isHighlighted ? "true" : "false"}
+          data-active={isTouchActive ? "true" : "false"}
+          data-actions-open={hasOpenMenu ? "true" : "false"}
+          data-has-reactions={message.reactions.length > 0 ? "true" : "false"}
+          data-swiping={isSwiping ? "true" : "false"}
+          style={mergedStyle}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerCancel}
+          onContextMenu={handleContextMenu}
+          onClickCapture={handleClickCapture}
+          {...rest}
+        >
+          {!asChild && swipeX > 0 ? (
+            <span
+              data-ch-swipe-indicator=""
+              data-ready={swipeReady ? "true" : "false"}
+              aria-hidden="true"
+              style={{
+                opacity: Math.max(0.25, swipeProgress),
+                transform: `translate3d(${-swipeX}px, -50%, 0) scale(${0.75 + swipeProgress * 0.25})`,
+              }}
+            >
+              <ReplyIcon size={14} />
+            </span>
+          ) : null}
+          {children}
+        </Comp>
+      </ChatMessageActionsControlContext.Provider>
     </ChatMessageContext.Provider>
   );
 });
@@ -1235,7 +1440,22 @@ export function ChatReactionPicker({
 }: ChatReactionPickerProps) {
   const client = useChatClient();
   const message = useChatMessageContext();
-  const [open, setOpen] = useState(false);
+  const actionsControl = useContext(ChatMessageActionsControlContext);
+  const [open, setOpenState] = useState(false);
+
+  const setOpen = useCallback(
+    (next: boolean) => {
+      setOpenState(next);
+      actionsControl?.setReactionPickerOpen(next);
+    },
+    [actionsControl],
+  );
+
+  useEffect(() => {
+    return () => {
+      actionsControl?.setReactionPickerOpen(false);
+    };
+  }, [actionsControl]);
 
   if (
     message.isDeleted ||
@@ -1261,6 +1481,7 @@ export function ChatReactionPicker({
       <Popover.Portal>
         <Popover.Content
           sideOffset={6}
+          collisionPadding={8}
           data-ch-reaction-popover=""
           className={contentClassName}
         >
@@ -1297,6 +1518,10 @@ export interface ChatMessageActionsProps {
   itemClassName?: string;
   /** Quick reaction emojis rendered at the top of the actions menu (helpful on touch devices). */
   quickEmojis?: readonly string[];
+  /** Controlled open state for the actions dropdown menu. */
+  open?: boolean;
+  /** Called when the actions dropdown menu opens or closes. */
+  onOpenChange?: (open: boolean) => void;
   onForward?: (message: ChatMessage) => void;
 }
 
@@ -1305,14 +1530,36 @@ export function ChatMessageActions({
   contentClassName,
   itemClassName,
   quickEmojis = DEFAULT_QUICK_EMOJIS,
+  open,
+  onOpenChange,
   onForward,
 }: ChatMessageActionsProps) {
   const client = useChatClient();
   const { setReplyTo, setEditingMessage } = useChatRoomContext();
   const message = useChatMessageContext();
+  const actionsControl = useContext(ChatMessageActionsControlContext);
   const { remove } = useMessageActions(message.channelId);
 
+  useEffect(() => {
+    if (message.isDeleted || !actionsControl) return;
+    actionsControl.registerActionsMenu(true);
+    return () => {
+      actionsControl.registerActionsMenu(false);
+    };
+  }, [actionsControl, message.isDeleted]);
+
+  const handleOpenChange = useCallback(
+    (next: boolean) => {
+      onOpenChange?.(next);
+      actionsControl?.setActionsOpen(next);
+    },
+    [onOpenChange, actionsControl],
+  );
+
   if (message.isDeleted) return null;
+
+  const resolvedOpen =
+    open !== undefined ? open : actionsControl?.actionsOpen;
 
   const canReact =
     message.status !== "sending" &&
@@ -1320,7 +1567,7 @@ export function ChatMessageActions({
     quickEmojis.length > 0;
 
   return (
-    <DropdownMenu.Root>
+    <DropdownMenu.Root open={resolvedOpen} onOpenChange={handleOpenChange}>
       <DropdownMenu.Trigger asChild={Boolean(trigger)}>
         {trigger ?? (
           <button
@@ -1334,7 +1581,8 @@ export function ChatMessageActions({
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
         <DropdownMenu.Content
-          sideOffset={4}
+          sideOffset={6}
+          collisionPadding={8}
           data-ch-actions-menu=""
           className={contentClassName}
         >

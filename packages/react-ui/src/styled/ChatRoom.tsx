@@ -95,7 +95,7 @@ function StyledMessageRow({
         </div>
 
         {!message.isDeleted ? (
-          <div className="ch-message-tools">
+          <div className="ch-message-tools" data-ch-message-tools="">
             {isActionable ? (
               <button
                 type="button"
