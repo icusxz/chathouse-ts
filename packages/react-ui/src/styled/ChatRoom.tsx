@@ -1,0 +1,368 @@
+import type { ReactNode } from "react";
+import type { ChatMessage } from "@chathouse/chat-core";
+import {
+  useChannel,
+  useChatClient,
+  useMessageActions,
+  usePresence,
+} from "@chathouse/chat-react";
+import { Chat, useChatRoomContext } from "../primitives/chat";
+import {
+  ArrowDownIcon,
+  ArrowLeftIcon,
+  BellIcon,
+  BellOffIcon,
+  CheckCheckIcon,
+  CheckIcon,
+  MoreHorizontalIcon,
+  ReplyIcon,
+  SmileIcon,
+} from "../icons";
+
+export interface ChatRoomProps {
+  channelId: string;
+  headerActions?: ReactNode;
+  /** Optional Back button callback (automatically used by `<ChatApp>` on narrow screens). */
+  onBack?: () => void;
+  /** Only display the Back button on narrow/mobile viewports (default `false`). */
+  backButtonMobileOnly?: boolean;
+  showMuteToggle?: boolean;
+  /** Enable browser voice note recording when supported and permitted by app config (default `true`). */
+  enableVoiceRecording?: boolean;
+  onForwardMessage?: (message: ChatMessage) => void;
+  /** Notified whenever the message list crosses the bottom scroll threshold. */
+  onAtBottomChange?: (atBottom: boolean) => void;
+  className?: string;
+  /** Color theme override. Omit or pass `"system"` to follow OS appearance automatically. */
+  theme?: "light" | "dark" | "system";
+}
+
+function StyledMessageRow({
+  message,
+  onForward,
+}: {
+  message: ChatMessage;
+  onForward?: (msg: ChatMessage) => void;
+}) {
+  const client = useChatClient();
+  const { setReplyTo } = useChatRoomContext();
+  const { retry, discard } = useMessageActions(message.channelId);
+
+  const isActionable =
+    !message.isDeleted &&
+    message.status !== "sending" &&
+    message.status !== "uploading";
+
+  return (
+    <Chat.Message message={message} className="ch-message">
+      {!message.isMine ? (
+        <span className="ch-message-sender">
+          {message.sender?.displayName || message.senderId}
+        </span>
+      ) : null}
+
+      <div className="ch-message-bubble-row">
+        <div className="ch-message-bubble">
+          {message.forwardedFrom && !message.isDeleted ? (
+            <div className="ch-message-forwarded">Forwarded</div>
+          ) : null}
+          <Chat.MessageReplyPreview />
+          {message.isDeleted ? (
+            <span>Message deleted</span>
+          ) : (
+            <>
+              {message.content ? <div>{message.content}</div> : null}
+              <Chat.MessageAttachments />
+            </>
+          )}
+        </div>
+
+        {!message.isDeleted ? (
+          <div className="ch-message-tools">
+            {isActionable ? (
+              <button
+                type="button"
+                className="ch-icon-btn"
+                aria-label="Reply"
+                onClick={() => setReplyTo(message)}
+              >
+                <ReplyIcon size={14} />
+              </button>
+            ) : null}
+            <Chat.ReactionPicker
+              trigger={
+                <button
+                  type="button"
+                  className="ch-icon-btn"
+                  aria-label="Add reaction"
+                >
+                  <SmileIcon size={14} />
+                </button>
+              }
+            />
+            <Chat.MessageActions
+              onForward={onForward}
+              trigger={
+                <button
+                  type="button"
+                  className="ch-icon-btn"
+                  aria-label="Message actions"
+                >
+                  <MoreHorizontalIcon size={14} />
+                </button>
+              }
+            />
+          </div>
+        ) : null}
+      </div>
+
+      {message.reactions.length > 0 ? (
+        <div className="ch-reactions-bar">
+          {message.reactions.map((r) => (
+            <button
+              key={r.emoji}
+              type="button"
+              className="ch-reaction-pill"
+              data-reacted={r.reactedByMe ? "true" : "false"}
+              onClick={() =>
+                void client.toggleReaction(
+                  message.channelId,
+                  message.id,
+                  r.emoji,
+                )
+              }
+            >
+              <span>{r.emoji}</span>
+              <span>{r.count}</span>
+            </button>
+          ))}
+        </div>
+      ) : null}
+
+      <div className="ch-message-meta">
+        <span>
+          {new Date(message.createdAt).toLocaleTimeString([], {
+            hour: "2-digit",
+            minute: "2-digit",
+          })}
+        </span>
+        {message.editedAt ? <span>(edited)</span> : null}
+        {message.isMine ? (
+          message.status === "uploading" ? (
+            <span>
+              Uploading {Math.round((message.uploadProgress ?? 0) * 100)}%
+            </span>
+          ) : message.status === "sending" ? (
+            <span>Sending...</span>
+          ) : message.status === "failed" ? (
+            <span className="ch-status-failed">Failed</span>
+          ) : message.status === "read" || message.status === "delivered" ? (
+            <CheckCheckIcon
+              size={13}
+              className="ch-receipt-icon"
+              data-receipt={message.status}
+              aria-label={message.status === "read" ? "Read" : "Delivered"}
+            />
+          ) : (
+            <CheckIcon
+              size={12}
+              className="ch-receipt-icon"
+              data-receipt="sent"
+              aria-label="Sent"
+            />
+          )
+        ) : null}
+        {message.status === "failed" && message.clientMsgId ? (
+          <>
+            <button
+              type="button"
+              className="ch-link-btn"
+              onClick={() => void retry(message.clientMsgId!)}
+            >
+              Retry
+            </button>
+            <button
+              type="button"
+              className="ch-link-btn"
+              onClick={() => discard(message.clientMsgId!)}
+            >
+              Discard
+            </button>
+          </>
+        ) : null}
+      </div>
+    </Chat.Message>
+  );
+}
+
+function JumpToLatestPill() {
+  const { isAtBottom, unseenBelowCount, scrollToBottom } = useChatRoomContext();
+  if (isAtBottom) return null;
+
+  return (
+    <button
+      type="button"
+      className="ch-jump-bottom-btn"
+      onClick={() => scrollToBottom("smooth")}
+    >
+      <ArrowDownIcon size={13} />
+      <span>
+        {unseenBelowCount > 0
+          ? `${unseenBelowCount} new message${unseenBelowCount === 1 ? "" : "s"}`
+          : "Jump to latest"}
+      </span>
+    </button>
+  );
+}
+
+/**
+ * Pre-styled drop-in chat room built on `@chathouse/react-ui/primitives`.
+ */
+export function ChatRoom({
+  channelId,
+  headerActions,
+  onBack,
+  backButtonMobileOnly = false,
+  showMuteToggle = true,
+  enableVoiceRecording = true,
+  onForwardMessage,
+  onAtBottomChange,
+  className,
+  theme,
+}: ChatRoomProps) {
+  const { channel, isMuted, mute, unmute } = useChannel(channelId, {
+    mode: "manual",
+  });
+  const { onlineCount } = usePresence(channelId);
+
+  return (
+    <Chat.Room
+      channelId={channelId}
+      onAtBottomChange={onAtBottomChange}
+      className={className ? `ch-room ${className}` : "ch-room"}
+      data-theme={theme === "system" ? undefined : theme}
+    >
+      <header className="ch-room-header">
+        <div className="ch-room-header-left">
+          {onBack ? (
+            <button
+              type="button"
+              className={
+                backButtonMobileOnly
+                  ? "ch-room-back ch-room-back-mobile"
+                  : "ch-room-back"
+              }
+              aria-label="Back to conversations"
+              onClick={onBack}
+            >
+              <ArrowLeftIcon size={16} />
+            </button>
+          ) : null}
+          <div className="ch-room-header-info">
+            <h3 className="ch-room-title">
+              {channel?.displayTitle || `Channel ${channelId}`}
+            </h3>
+            <div className="ch-room-subtitle">
+              {channel?.channelType === "dm"
+                ? channel.otherUser?.isOnline
+                  ? "Online"
+                  : "Offline"
+                : onlineCount > 0
+                  ? `${onlineCount} online`
+                  : channel?.channelType === "self"
+                    ? "Personal notes"
+                    : "Group conversation"}
+            </div>
+          </div>
+        </div>
+        <div style={{ display: "flex", gap: "0.4rem", alignItems: "center" }}>
+          {showMuteToggle ? (
+            <button
+              type="button"
+              className="ch-icon-btn"
+              onClick={() => void (isMuted ? unmute() : mute("8h"))}
+            >
+              {isMuted ? (
+                <>
+                  <BellOffIcon size={13} />
+                  <span>Unmute</span>
+                </>
+              ) : (
+                <>
+                  <BellIcon size={13} />
+                  <span>Mute</span>
+                </>
+              )}
+            </button>
+          ) : null}
+          {headerActions}
+        </div>
+      </header>
+
+      <Chat.ConnectionBanner className="ch-connection-banner" />
+
+      <div className="ch-message-list-wrap">
+        <Chat.MessageList className="ch-message-list">
+          {({
+            messages,
+            hasOlder,
+            isLoading,
+            isLoadingOlder,
+            error,
+            loadOlder,
+            refresh,
+          }) => (
+            <>
+              {hasOlder ? (
+                <div style={{ textAlign: "center", paddingBottom: "0.5rem" }}>
+                  <button
+                    type="button"
+                    data-ch-btn-secondary=""
+                    disabled={isLoadingOlder}
+                    onClick={() => void loadOlder()}
+                  >
+                    {isLoadingOlder
+                      ? "Loading older..."
+                      : "Load older messages"}
+                  </button>
+                </div>
+              ) : null}
+              {error && messages.length === 0 ? (
+                <div
+                  className="ch-empty"
+                  style={{ flexDirection: "column", gap: "0.5rem" }}
+                >
+                  <span>{error.message || "Failed to load messages."}</span>
+                  <button
+                    type="button"
+                    data-ch-btn-secondary=""
+                    onClick={() => void refresh()}
+                  >
+                    Retry
+                  </button>
+                </div>
+              ) : isLoading && messages.length === 0 ? (
+                <div className="ch-empty">Loading messages...</div>
+              ) : messages.length === 0 ? (
+                <div className="ch-empty">No messages yet. Say hello!</div>
+              ) : (
+                messages.map((m) => (
+                  <StyledMessageRow
+                    key={m.clientMsgId ?? m.id}
+                    message={m}
+                    onForward={onForwardMessage}
+                  />
+                ))
+              )}
+              <Chat.ReadObserver />
+            </>
+          )}
+        </Chat.MessageList>
+        <JumpToLatestPill />
+      </div>
+
+      <Chat.TypingIndicator />
+      <Chat.Composer enableVoiceRecording={enableVoiceRecording} />
+    </Chat.Room>
+  );
+}

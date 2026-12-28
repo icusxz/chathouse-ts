@@ -1,0 +1,740 @@
+syntax = "proto3";
+package cloudchat.v1;
+
+// Layout conventions: requests put client correlation IDs first, then resource IDs, parameters,
+// and cursors; responses put client_seq first, then resource IDs, results, and paging metadata;
+// events put resource IDs first, then actor/state/time. Number fields in this logical order.
+
+// ==========================================
+// CLIENT -> SERVER ENVELOPE
+// ==========================================
+message ClientFrame {
+  uint32 client_seq = 1; // Monotonic sequence number for correlating Ack/Error responses
+
+  oneof payload {
+    // Connection and channel subscription.
+    HeartbeatPing heartbeat_ping = 2;
+    JoinChannelRequest join_channel = 3;
+    JoinChannelsRequest join_channels = 4;
+    LeaveChannelRequest leave_channel = 5; // Unsubscribe without severing active TCP socket
+
+    // Messages and reactions.
+    SendMessageRequest send_message = 6;
+    EditMessageRequest edit_message = 7;
+    DeleteMessageRequest delete_message = 8;
+    FetchMessagesRequest fetch_messages = 9;
+    FetchMessagesByIdsRequest fetch_messages_by_ids = 10;
+    ForwardMessageRequest forward_message = 11;
+    UpsertReactionRequest upsert_reaction = 12;
+    RemoveReactionRequest remove_reaction = 13;
+
+    // Presence.
+    TypingIndicator typing_indicator = 14;
+    CheckPresenceRequest check_presence = 15;
+
+    // Channels and conversations.
+    CreateSelfRequest create_self = 16;
+    CreateDmRequest create_dm = 17;
+    CreateGroupRequest create_group = 18;
+    FetchChannelRequest fetch_channel = 19;
+    FetchConversationsRequest fetch_conversations = 20;
+    FetchChannelMembersRequest fetch_channel_members = 21;
+    FetchDmPeersRequest fetch_dm_peers = 22;
+    UpdateChannelMetadataRequest update_channel_metadata = 23;
+    LeaveGroupRequest leave_group = 24;
+    DeleteChannelRequest delete_channel = 25;
+
+    // User profiles.
+    UpdateUserProfileRequest update_user_profile = 26;
+    UpdateUserMetadataRequest update_user_metadata = 27;
+
+    // Read and delivery receipts.
+    MarkChannelReadRequest mark_channel_read = 28;
+    MarkChannelReceivedRequest mark_channel_received = 29;
+
+    // Channel delta sync.
+    SyncChannelRequest sync_channel = 30;
+  }
+}
+
+// Sub-Payloads
+message CreateSelfRequest {
+  string client_req_id = 1;
+  map<string, string> metadata = 2;
+}
+
+message CreateDmRequest {
+  string client_req_id = 1;
+  string recipient_user_id = 2;
+  map<string, string> metadata = 3;
+}
+
+message CreateGroupRequest {
+  string client_req_id = 1;
+  string name = 2;
+  repeated string participant_user_ids = 3;
+  bool is_public = 4;
+  map<string, string> metadata = 5;
+}
+
+message FetchChannelMembersRequest {
+  int64 channel_id = 1;
+  uint32 limit = 2;
+  optional string after_cursor = 3;
+}
+
+// Optional per-channel event exclusions for `JoinChannelRequest` and `JoinChannelsRequest`.
+// All fields default to `false` (receive all channel events). Core message and lifecycle
+// events (`MessageItem`, `MessageDeletedEvent`, `ChannelDeletedEvent`) cannot be suppressed.
+message ChannelEventExclusions {
+  bool typing = 1;            // Suppresses TypingEvent
+  bool presence = 2;          // Suppresses PresenceEvent
+  bool read_receipts = 3;     // Suppresses ReadReceiptEvent
+  bool delivery_receipts = 4; // Suppresses DeliveryReceiptEvent
+  bool reactions = 5;         // Suppresses ReactionUpdatedEvent
+  bool channel_activity = 6;  // Suppresses ChannelMetadataUpdatedEvent, MemberLeftEvent
+}
+
+message JoinChannelRequest {
+  int64 channel_id = 1;
+  // Optional event categories to exclude on this channel for this socket.
+  // Omitting (or leaving all fields false) receives all events.
+  // Re-sending `JoinChannel` on an already-joined channel updates exclusions in place.
+  ChannelEventExclusions exclude_events = 2;
+}
+
+message JoinChannelsRequest {
+  // Channel IDs to subscribe to (max 100 per request; duplicates deduplicated server-side).
+  repeated int64 channel_ids = 1;
+  // Optional event categories to exclude on all channels in this batch.
+  // Already-joined channels in the batch have their exclusions updated in place.
+  ChannelEventExclusions exclude_events = 2;
+}
+
+message LeaveChannelRequest {
+  int64 channel_id = 1; // Removes socket reference from in-memory pub/sub routing table
+}
+
+message SendMessageRequest {
+  string client_msg_id = 1; // Client-generated UUID for optimistic UI and server deduplication
+  int64 channel_id = 2;
+  string content = 3; // Wire frames bounded globally at 64KB; text length checked in logic
+  optional string upload_token = 4; // Optional AEAD proof obtained from POST /v1/apps/:app_id/uploads/batch
+  repeated string attached_object_keys = 5; // Subset of object_keys from the batch token to attach
+  map<string, string> metadata = 6; // Extensible key-value metadata, hard-capped at 1KB total
+  optional int64 reply_to_message_id = 7; // References a parent message id
+}
+
+message ForwardTarget {
+  int64 channel_id = 1;
+  string client_msg_id = 2; // Dedicated optimistic UI and deduplication UUID for this target
+}
+
+message ForwardMessageRequest {
+  int64 source_channel_id = 1;
+  int64 source_message_id = 2;
+  repeated ForwardTarget targets = 3;
+}
+
+message EditMessageRequest {
+  int64 channel_id = 1;
+  int64 message_id = 2; // Server-assigned Snowflake ID
+  string new_content = 3;
+}
+
+message DeleteMessageRequest {
+  int64 channel_id = 1;
+  int64 message_id = 2; // Server-assigned Snowflake ID
+}
+
+message UpsertReactionRequest {
+  int64 channel_id = 1;
+  int64 message_id = 2;
+  string reaction = 3;
+}
+
+message RemoveReactionRequest {
+  int64 channel_id = 1;
+  int64 message_id = 2;
+}
+
+message FetchMessagesRequest {
+  int64 channel_id = 1;
+  uint32 limit = 2; // Max 100
+  optional int64 before_cursor = 3; // Fetch older messages prior to this Snowflake ID. If omitted and after_cursor is omitted, fetches latest.
+  optional int64 after_cursor = 4; // Fetch newer messages after this Snowflake ID (forward pagination towards present).
+}
+
+message FetchMessagesByIdsRequest {
+  int64 channel_id = 1;
+  // Message IDs to fetch within channel_id (max 100 per request; duplicates deduplicated server-side).
+  repeated int64 message_ids = 2;
+}
+
+message SyncChannelRequest {
+  int64 channel_id = 1;
+  // Exclusive lower bound: fetch mutations strictly after this server timestamp (epoch ms).
+  // On page 1, pass the last known server watermark (e.g. HeartbeatPong.server_timestamp_ms).
+  // On continuation pages, pass `next_since_timestamp_ms` from the previous SyncChannelResponse.
+  int64 since_timestamp_ms = 2;
+  // Optional keyset tie-breaker for paging within the same millisecond.
+  // Omit on page 1; pass `next_cursor_message_id` from the previous SyncChannelResponse.
+  optional int64 cursor_message_id = 3;
+  // Frozen inclusive upper bound for multi-page syncs.
+  // Omit on page 1 (server chooses current time and returns it as `sync_timestamp_ms`);
+  // pass `sync_timestamp_ms` from page 1 on continuation pages to prevent window drift.
+  optional int64 until_timestamp_ms = 4;
+  // Maximum number of message deltas per page (default 50, max 100).
+  uint32 limit = 5;
+}
+
+message TypingIndicator {
+  int64 channel_id = 1;
+  // NOTE: Valid for exactly 3 seconds or until message event received from that user. No explicit "typing end" event exists.
+}
+
+message CheckPresenceRequest {
+  int64 channel_id = 1;
+  string user_id = 2;
+}
+
+message HeartbeatPing {
+  int64 client_timestamp_ms = 1;
+}
+
+// ==========================================
+// SERVER -> CLIENT ENVELOPE
+// ==========================================
+message ServerFrame {
+  oneof payload {
+    // Connection and errors.
+    Error error = 1;
+    HeartbeatPong heartbeat_pong = 2;
+
+    // Channel subscription.
+    JoinChannelAck join_channel_ack = 3;
+    JoinChannelsAck join_channels_ack = 4;
+    LeaveChannelAck leave_channel_ack = 5;
+
+    // Messages and reactions.
+    SendMessageAck send_message_ack = 6;
+    MessageItem message_event = 7;
+    MessagesPage messages_page = 8;
+    FetchMessagesByIdsResponse fetch_messages_by_ids_response = 9;
+    EditMessageAck edit_message_ack = 10;
+    DeleteMessageAck delete_message_ack = 11;
+    MessageDeletedEvent message_deleted_event = 12;
+    ForwardMessageAck forward_message_ack = 13;
+    UpsertReactionAck upsert_reaction_ack = 14;
+    RemoveReactionAck remove_reaction_ack = 15;
+    ReactionUpdatedEvent reaction_updated_event = 16;
+
+    // Presence.
+    PresenceEvent presence_event = 17;
+    TypingEvent typing_event = 18;
+    CheckPresenceResponse check_presence_response = 19;
+
+    // Channels and conversations.
+    CreateSelfAck create_self_ack = 20;
+    CreateDmAck create_dm_ack = 21;
+    CreateGroupAck create_group_ack = 22;
+    ChannelMembersPage channel_members_page = 23;
+    ConversationsPage conversations_page = 24;
+    FetchChannelResponse fetch_channel_response = 25;
+    FetchDmPeersResponse fetch_dm_peers_response = 26;
+    ConversationItem channel_created_event = 27;
+    UpdateChannelMetadataAck update_channel_metadata_ack = 28;
+    ChannelMetadataUpdatedEvent channel_metadata_updated_event = 29;
+    LeaveGroupAck leave_group_ack = 30;
+    MemberLeftEvent member_left_event = 31;
+    DeleteChannelAck delete_channel_ack = 32;
+    ChannelDeletedEvent channel_deleted_event = 33;
+
+    // User profiles.
+    UpdateUserProfileAck update_user_profile_ack = 34;
+    UserProfileUpdatedEvent user_profile_updated_event = 35;
+    UpdateUserMetadataAck update_user_metadata_ack = 36;
+    UserMetadataUpdatedEvent user_metadata_updated_event = 37;
+
+    // Read and delivery receipts.
+    MarkChannelReadAck mark_channel_read_ack = 38;
+    ReadReceiptEvent read_receipt_event = 39;
+    MarkChannelReceivedAck mark_channel_received_ack = 40;
+    DeliveryReceiptEvent delivery_receipt_event = 41;
+
+    // Channel delta sync.
+    SyncChannelResponse sync_channel_response = 42;
+  }
+}
+
+// Sub-Payloads
+message CreateSelfAck {
+  uint32 client_seq = 1;
+  string client_req_id = 2;
+  int64 channel_id = 3;
+  bool is_new = 4;
+}
+
+message CreateDmAck {
+  uint32 client_seq = 1;
+  string client_req_id = 2;
+  int64 channel_id = 3;
+  string recipient_user_id = 4;
+  bool is_new = 5;
+}
+
+message CreateGroupAck {
+  uint32 client_seq = 1;
+  string client_req_id = 2;
+  int64 channel_id = 3;
+  string name = 4;
+  bool is_public = 5;
+  uint32 participant_count = 6;
+}
+
+message ChannelMembersPage {
+  uint32 client_seq = 1;
+  int64 channel_id = 2;
+  repeated ChannelMember members = 3;
+  // Populated only on the first page. Zero on subsequent pages.
+  uint32 total_members = 4;
+  optional string next_cursor = 5;
+}
+
+message ChannelMember {
+  string user_id = 1;
+  optional string display_name = 2;
+  optional string avatar_url = 3;
+  int64 joined_at = 4;
+  bool is_online = 5;
+  optional int64 last_received_message_id = 6;
+  optional int64 last_read_message_id = 7;
+}
+
+message SendMessageAck {
+  uint32 client_seq = 1;
+  string client_msg_id = 2;
+  int64 message_id = 3;
+}
+
+message EditMessageAck {
+  uint32 client_seq = 1;
+  int64 channel_id = 2;
+  int64 message_id = 3;
+  int64 edited_at = 4;
+}
+
+message DeleteMessageAck {
+  uint32 client_seq = 1;
+  int64 channel_id = 2;
+  int64 message_id = 3;
+  int64 deleted_at = 4;
+}
+
+message ForwardResult {
+  int64 target_channel_id = 1;
+  string client_msg_id = 2;
+  optional int64 message_id = 3;
+  optional uint32 error_code = 4;
+}
+
+message ForwardMessageAck {
+  uint32 client_seq = 1;
+  repeated ForwardResult results = 2;
+}
+
+message JoinChannelAck {
+  uint32 client_seq = 1;
+}
+
+message JoinChannelResult {
+  int64 channel_id = 1;
+  optional uint32 error_code = 2; // Absent when joined (or already joined); e.g., 4003 (UNAUTHORIZED) on failure
+}
+
+message JoinChannelsAck {
+  uint32 client_seq = 1;
+  repeated JoinChannelResult results = 2;
+}
+
+message LeaveChannelAck {
+  uint32 client_seq = 1;
+}
+
+message Error {
+  uint32 client_seq = 1; // Matches the failed ClientFrame sequence
+  uint32 error_code = 2; // Standardized numeric code from Error Registry
+  string error_message = 3; // Developer-readable diagnostic text
+}
+
+enum AttachmentKind {
+  ATTACHMENT_KIND_FILE = 0; // 100% byte integrity shared document/file (default)
+  ATTACHMENT_KIND_IMAGE = 1; // Picture / photo
+  ATTACHMENT_KIND_VOICE = 2; // Voice note / voice memo
+}
+
+message VoiceMetadata {
+  uint32 duration_ms = 1; // Playback duration in milliseconds
+  repeated uint32 waveform = 2; // Normalized bar amplitudes (0..100) for audio scrubbing UI
+}
+
+message ImageMetadata {
+  uint32 width = 1; // Pixel width
+  uint32 height = 2; // Pixel height
+  optional string blurhash = 3; // Compact placeholder blurhash string
+}
+
+message MessageAttachment {
+  string object_key = 1; // Immutable; stable cache key for local blob store
+  string filename = 2;
+  string content_type = 3;
+  uint64 size_bytes = 4;
+  optional string crc32c = 5; // CRC32C checksum for deterministic local blob caching
+  AttachmentKind kind = 6; // Semantic media kind
+
+  oneof media_metadata {
+    VoiceMetadata voice = 7;
+    ImageMetadata image = 8;
+  }
+}
+
+message MessageItem {
+  int64 channel_id = 1;
+  int64 message_id = 2; // Server-assigned canonical Snowflake ID
+  string sender_id = 3;
+  string content = 4;
+  int64 timestamp = 5; // Epoch milliseconds extracted from Snowflake ID
+  optional int64 edited_at = 6; // Omitted when unedited
+  optional int64 deleted_at = 7; // Omitted when not deleted
+  repeated MessageAttachment attachments = 8; // Structured metadata for immutable blob caching
+  map<string, string> metadata = 9; // Extensible key-value metadata, hard-capped at 1KB
+  optional int64 reply_to_message_id = 10; // References a parent message ID
+  optional int64 forwarded_message_id = 11;
+  optional int64 forwarded_channel_id = 12;
+}
+
+message MessageReaction {
+  int64 message_id = 1; // Target message ID
+  string user_id = 2;
+  string emoji = 3;
+}
+
+message MessageDeletedEvent {
+  int64 channel_id = 1;
+  int64 message_id = 2;
+  int64 deleted_at = 3;
+}
+
+message MessagesPage {
+  uint32 client_seq = 1;
+  int64 channel_id = 2;
+  repeated MessageItem messages = 3; // Reversed in memory from DB; sorted chronologically (oldest -> newest for direct UI rendering)
+  repeated MessageReaction reactions = 4; // Active reactions for the messages in this page
+  // 1-hop reply parent messages referenced by `messages` that are not already present in `messages` (sorted oldest -> newest; no reactions).
+  repeated MessageItem referenced_messages = 5;
+  optional int64 next_cursor = 6; // Pagination cursor for subsequent fetches. Pass as before_cursor when traversing backward (older), or after_cursor when traversing forward (newer).
+}
+
+message FetchMessagesByIdsResponse {
+  uint32 client_seq = 1;
+  int64 channel_id = 2;
+  // Found messages sorted chronologically (oldest -> newest). Missing IDs are omitted.
+  repeated MessageItem messages = 3;
+}
+
+message ReactionDelta {
+  int64 message_id = 1;
+  string user_id = 2;
+  // Present when the reaction was added or updated; absent when removed.
+  optional string emoji = 3;
+  int64 updated_at = 4;
+}
+
+message SyncChannelResponse {
+  uint32 client_seq = 1;
+  int64 channel_id = 2;
+  // New, edited, or soft-deleted messages in the delta window, ordered ascending by (updated_at, message_id).
+  repeated MessageItem messages = 3;
+  // 1-hop reply parent messages referenced by `messages` that are not already present in `messages`.
+  repeated MessageItem referenced_messages = 4;
+  // Reaction additions, changes, and removals in the delta window (populated on page 1; empty on continuation pages).
+  repeated ReactionDelta reaction_deltas = 5;
+  // Inclusive upper watermark (epoch ms) covered by this sync window.
+  // Echo as `until_timestamp_ms` on continuation pages, and persist as the channel's new sync
+  // cursor once `next_since_timestamp_ms` is absent (sync complete).
+  int64 sync_timestamp_ms = 6;
+  // Present when more message delta pages remain within (since, sync_timestamp_ms].
+  optional int64 next_since_timestamp_ms = 7;
+  // Keyset tie-breaker paired with `next_since_timestamp_ms`.
+  optional int64 next_cursor_message_id = 8;
+  // True when missed updates exceed the delta ceiling (>300) or `since_timestamp_ms` is too old
+  // (>30 days). Clients must discard cached channel messages and re-hydrate via FetchMessages.
+  bool reset_required = 9;
+}
+
+message PresenceEvent {
+  int64 channel_id = 1;
+  string user_id = 2;
+  enum Action {
+    JOINED = 0;
+    LEFT = 1;
+  }
+  Action action = 3;
+  uint32 channel_online_count = 4; // Included for approximate member density
+}
+
+message TypingEvent {
+  int64 channel_id = 1;
+  string user_id = 2;
+  int64 timestamp = 3;
+}
+
+message CheckPresenceResponse {
+  uint32 client_seq = 1;
+  int64 channel_id = 2;
+  string user_id = 3;
+  bool is_online = 4;
+}
+
+message HeartbeatPong {
+  int64 client_timestamp_ms = 1; // Echoed back for client latency calculations
+  int64 server_timestamp_ms = 2;
+}
+
+// ---------------------------------------------------------------------------
+// Channel Metadata Management
+// ---------------------------------------------------------------------------
+
+message UpdateChannelMetadataRequest {
+  int64 channel_id = 1;
+  map<string, string> set_metadata = 2;
+  repeated string delete_metadata = 3;
+}
+
+message UpdateChannelMetadataAck {
+  uint32 client_seq = 1;
+  int64 channel_id = 2;
+  map<string, string> metadata = 3;
+}
+
+message ChannelMetadataUpdatedEvent {
+  int64 channel_id = 1;
+  string updated_by_user_id = 2;
+  map<string, string> metadata = 3;
+}
+
+// ---------------------------------------------------------------------------
+// Conversations (Channel List for User)
+// ---------------------------------------------------------------------------
+
+message FetchConversationsRequest {
+  uint32 limit = 1; // Default 50, max 100
+  optional int64 before_cursor = 2; // Snowflake cursor for keyset pagination
+}
+
+enum ChannelType {
+  CHANNEL_TYPE_UNSPECIFIED = 0;
+  CHANNEL_TYPE_DM = 1;
+  CHANNEL_TYPE_GROUP = 2;
+  CHANNEL_TYPE_SELF = 3;
+}
+
+message ConversationSender {
+  string user_id = 1;
+  optional string display_name = 2;
+  optional string avatar_url = 3;
+}
+
+message LastMessagePreview {
+  int64 message_id = 1;
+  string sender_id = 2; // Always retained; equals sender.user_id when sender is present
+  ConversationSender sender = 3; // Optional profile summary; absent when no profile row is found
+  string preview_text = 4;
+  bool is_deleted = 5;
+  uint32 attachment_count = 6;
+  int64 created_at = 7; // Unix epoch milliseconds
+}
+
+message ConversationItem {
+  int64 channel_id = 1;
+  ChannelType channel_type = 2;
+  optional string name = 3; // Group channel title
+  bool is_public = 4;
+  map<string, string> metadata = 5;
+  int64 created_at = 6; // Epoch milliseconds
+  ChannelMember other_user = 7; // Populated only for DM channels
+  optional int64 last_received_message_id = 8;
+  optional int64 last_read_message_id = 9;
+  LastMessagePreview last_message = 10;
+  uint32 unread_count = 11;
+  optional int64 muted_until = 12; // Epoch milliseconds; absent or <= now means unmuted
+}
+
+message ConversationsPage {
+  uint32 client_seq = 1;
+  repeated ConversationItem conversations = 2;
+  optional int64 next_cursor = 3;
+}
+
+message FetchChannelRequest {
+  int64 channel_id = 1;
+}
+
+message FetchChannelResponse {
+  uint32 client_seq = 1;
+  ConversationItem channel = 2;
+}
+
+message FetchDmPeersRequest {
+  // DM channel IDs to resolve peers for (max 100 per request; duplicates deduplicated server-side).
+  repeated int64 channel_ids = 1;
+}
+
+message DmPeer {
+  int64 channel_id = 1;
+  ChannelMember peer = 2;
+}
+
+message FetchDmPeersResponse {
+  uint32 client_seq = 1;
+  // Resolved peers for valid DM channels the caller belongs to.
+  // Non-existent, non-DM, or unauthorized channel_ids are silently omitted.
+  repeated DmPeer peers = 2;
+}
+
+// ---------------------------------------------------------------------------
+// User Profile Management
+// ---------------------------------------------------------------------------
+
+// Nullable partial-update wrapper (PATCH semantics):
+// - Omitted on parent message => unchanged
+// - Present with `value` omitted => clear field to NULL
+// - Present with `value` set => validate and set field
+message NullableString {
+  optional string value = 1;
+}
+
+message UpdateUserProfileRequest {
+  NullableString display_name = 1;
+  NullableString avatar_url = 2;
+}
+
+message UpdateUserProfileAck {
+  uint32 client_seq = 1;
+  string user_id = 2;
+  optional string display_name = 3;
+  optional string avatar_url = 4;
+}
+
+message UserProfileUpdatedEvent {
+  string user_id = 1;
+  optional string display_name = 2;
+  optional string avatar_url = 3;
+}
+
+message UpdateUserMetadataRequest {
+  map<string, string> set_metadata = 1;
+  repeated string delete_metadata = 2;
+}
+
+message UpdateUserMetadataAck {
+  uint32 client_seq = 1;
+  map<string, string> metadata = 2;
+}
+
+message UserMetadataUpdatedEvent {
+  string user_id = 1;
+  string updated_by_user_id = 2;
+  map<string, string> metadata = 3;
+}
+
+// ---------------------------------------------------------------------------
+// Read Receipts
+// ---------------------------------------------------------------------------
+
+message MarkChannelReadRequest {
+  int64 channel_id = 1;
+  int64 last_read_message_id = 2;
+}
+
+message MarkChannelReadAck {
+  uint32 client_seq = 1;
+  int64 channel_id = 2;
+  int64 last_read_message_id = 3;
+}
+
+message ReadReceiptEvent {
+  int64 channel_id = 1;
+  string user_id = 2;
+  int64 last_read_message_id = 3;
+}
+
+// ---------------------------------------------------------------------------
+// Delivery Receipts
+// ---------------------------------------------------------------------------
+
+message MarkChannelReceivedRequest {
+  int64 channel_id = 1;
+  int64 last_received_message_id = 2;
+}
+
+message MarkChannelReceivedAck {
+  uint32 client_seq = 1;
+  int64 channel_id = 2;
+  int64 last_received_message_id = 3;
+}
+
+message DeliveryReceiptEvent {
+  int64 channel_id = 1;
+  string user_id = 2;
+  int64 last_received_message_id = 3;
+}
+
+// ---------------------------------------------------------------------------
+// Leave & Delete Channel
+// ---------------------------------------------------------------------------
+
+message LeaveGroupRequest {
+  int64 channel_id = 1;
+}
+
+message LeaveGroupAck {
+  uint32 client_seq = 1;
+  int64 channel_id = 2;
+}
+
+message MemberLeftEvent {
+  int64 channel_id = 1;
+  string user_id = 2;
+}
+
+message DeleteChannelRequest {
+  int64 channel_id = 1;
+}
+
+message DeleteChannelAck {
+  uint32 client_seq = 1;
+  int64 channel_id = 2;
+}
+
+message ChannelDeletedEvent {
+  int64 channel_id = 1;
+  string deleted_by_user_id = 2;
+}
+
+message UpsertReactionAck {
+  uint32 client_seq = 1;
+  int64 message_id = 2;
+}
+
+message RemoveReactionAck {
+  uint32 client_seq = 1;
+  int64 message_id = 2;
+}
+
+message ReactionUpdatedEvent {
+  int64 channel_id = 1;
+  int64 message_id = 2;
+  string user_id = 3;
+  optional string reaction = 4; // Absent means the reaction was removed
+}
