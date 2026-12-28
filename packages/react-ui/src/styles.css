@@ -577,6 +577,10 @@
   align-items: flex-end;
 }
 
+.ch-message[data-grouped-prev="true"] {
+  margin-top: -0.32rem;
+}
+
 .ch-message-sender {
   font-size: 0.74rem;
   font-weight: 500;
@@ -586,6 +590,7 @@
 
 .ch-message-avatar {
   flex-shrink: 0;
+  box-sizing: border-box;
   width: 28px;
   height: 28px;
   border-radius: 999px;
@@ -599,6 +604,13 @@
   font-size: 0.68rem;
   align-self: flex-end;
   overflow: hidden;
+}
+
+.ch-message-avatar-spacer {
+  flex-shrink: 0;
+  box-sizing: border-box;
+  width: 28px;
+  height: 0;
 }
 
 .ch-message-avatar img {
@@ -643,6 +655,33 @@
   background: var(--ch-mine-bg);
   color: var(--ch-mine-fg);
   border-color: var(--ch-mine-border);
+}
+
+.ch-message[data-mine="false"][data-group-position="first"] .ch-message-bubble {
+  border-bottom-left-radius: var(--ch-radius-sm);
+}
+
+.ch-message[data-mine="false"][data-group-position="middle"]
+  .ch-message-bubble {
+  border-top-left-radius: var(--ch-radius-sm);
+  border-bottom-left-radius: var(--ch-radius-sm);
+}
+
+.ch-message[data-mine="false"][data-group-position="last"] .ch-message-bubble {
+  border-top-left-radius: var(--ch-radius-sm);
+}
+
+.ch-message[data-mine="true"][data-group-position="first"] .ch-message-bubble {
+  border-bottom-right-radius: var(--ch-radius-sm);
+}
+
+.ch-message[data-mine="true"][data-group-position="middle"] .ch-message-bubble {
+  border-top-right-radius: var(--ch-radius-sm);
+  border-bottom-right-radius: var(--ch-radius-sm);
+}
+
+.ch-message[data-mine="true"][data-group-position="last"] .ch-message-bubble {
+  border-top-right-radius: var(--ch-radius-sm);
 }
 
 .ch-message-forwarded {

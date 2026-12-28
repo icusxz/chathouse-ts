@@ -1069,4 +1069,288 @@ describe("@chathouse/react-ui drop-in components", () => {
       /^\.ch-message:hover \.ch-message-tools/m,
     );
   });
+
+  it("hides sender names in 1-on-1 DMs, keeps them in groups, and collapses repeated avatars per burst", () => {
+    const client = createChatClient({
+      baseUrl: "https://mock.chathouse.local",
+      session: { token: "tok" },
+      userId: "me",
+      options: {
+        autoConnect: false,
+        autoJoinConversationsInBackground: false,
+        tabHiddenDowngradeDelayMs: 0,
+      },
+      platform: { fetch: async () => new Response("{}", { status: 200 }) },
+    });
+
+    const baseTs = 1_700_000_000_000;
+    getChatClientStore(client).update(
+      [
+        CHAT_TOPICS.conversations,
+        CHAT_TOPICS.messages("101"),
+        CHAT_TOPICS.messages("102"),
+      ],
+      (s) => {
+        const conversationsById = {
+          "101": {
+            channelId: "101",
+            channelType: "dm" as const,
+            name: null,
+            displayTitle: "Taylor Chen",
+            isPublic: false,
+            metadata: {},
+            createdAt: baseTs,
+            otherUser: {
+              userId: "taylor",
+              displayName: "Taylor Chen",
+              avatarUrl: null,
+              isOnline: true,
+              joinedAt: baseTs,
+              lastReceivedMessageId: null,
+              lastReadMessageId: null,
+            },
+            lastReceivedMessageId: null,
+            lastReadMessageId: null,
+            lastMessage: null,
+            unreadCount: 0,
+            hasUnread: false,
+            mutedUntil: null,
+          },
+          "102": {
+            channelId: "102",
+            channelType: "group" as const,
+            name: "Design",
+            displayTitle: "Design",
+            isPublic: false,
+            metadata: {},
+            createdAt: baseTs,
+            otherUser: null,
+            lastReceivedMessageId: null,
+            lastReadMessageId: null,
+            lastMessage: null,
+            unreadCount: 0,
+            hasUnread: false,
+            mutedUntil: null,
+          },
+        };
+
+        const dmTl = createEmptyTimeline();
+        dmTl.initialized = true;
+        dmTl.messageIds = ["601", "602", "603", "604", "605", "606"];
+
+        const grpTl = createEmptyTimeline();
+        grpTl.initialized = true;
+        grpTl.messageIds = ["701", "702", "703"];
+
+        return {
+          ...s,
+          usersById: {
+            taylor: {
+              userId: "taylor",
+              displayName: "Taylor Chen",
+              avatarUrl: null,
+            },
+            alice: { userId: "alice", displayName: "Alice", avatarUrl: null },
+            bob: { userId: "bob", displayName: "Bob", avatarUrl: null },
+          },
+          conversationsById,
+          sortedConversationIds:
+            sortConversationIdsByActivity(conversationsById),
+          inbox: { ...s.inbox, initialized: true },
+          timelines: { "101": dmTl, "102": grpTl },
+          messagesById: {
+            "601": {
+              id: "601",
+              channelId: "101",
+              senderId: "taylor",
+              content: "Burst 1",
+              createdAt: baseTs + 1_000,
+              editedAt: null,
+              deletedAt: null,
+              attachments: [],
+              metadata: {},
+              replyToId: null,
+              forwardedFrom: null,
+            },
+            "602": {
+              id: "602",
+              channelId: "101",
+              senderId: "taylor",
+              content: "Burst 2",
+              createdAt: baseTs + 20_000,
+              editedAt: null,
+              deletedAt: null,
+              attachments: [],
+              metadata: {},
+              replyToId: null,
+              forwardedFrom: null,
+            },
+            "603": {
+              id: "603",
+              channelId: "101",
+              senderId: "taylor",
+              content: "Burst 3",
+              createdAt: baseTs + 40_000,
+              editedAt: null,
+              deletedAt: null,
+              attachments: [],
+              metadata: {},
+              replyToId: null,
+              forwardedFrom: null,
+            },
+            "604": {
+              id: "604",
+              channelId: "101",
+              senderId: "taylor",
+              content: "Much later",
+              createdAt: baseTs + 40_000 + 6 * 60_000,
+              editedAt: null,
+              deletedAt: null,
+              attachments: [],
+              metadata: {},
+              replyToId: null,
+              forwardedFrom: null,
+            },
+            "605": {
+              id: "605",
+              channelId: "101",
+              senderId: "me",
+              content: "Own 1",
+              createdAt: baseTs + 40_000 + 6 * 60_000 + 1_000,
+              editedAt: null,
+              deletedAt: null,
+              attachments: [],
+              metadata: {},
+              replyToId: null,
+              forwardedFrom: null,
+            },
+            "606": {
+              id: "606",
+              channelId: "101",
+              senderId: "me",
+              content: "Own 2",
+              createdAt: baseTs + 40_000 + 6 * 60_000 + 5_000,
+              editedAt: null,
+              deletedAt: null,
+              attachments: [],
+              metadata: {},
+              replyToId: null,
+              forwardedFrom: null,
+            },
+            "701": {
+              id: "701",
+              channelId: "102",
+              senderId: "alice",
+              content: "Group burst 1",
+              createdAt: baseTs + 1_000,
+              editedAt: null,
+              deletedAt: null,
+              attachments: [],
+              metadata: {},
+              replyToId: null,
+              forwardedFrom: null,
+            },
+            "702": {
+              id: "702",
+              channelId: "102",
+              senderId: "alice",
+              content: "Group burst 2",
+              createdAt: baseTs + 15_000,
+              editedAt: null,
+              deletedAt: null,
+              attachments: [],
+              metadata: {},
+              replyToId: null,
+              forwardedFrom: null,
+            },
+            "703": {
+              id: "703",
+              channelId: "102",
+              senderId: "bob",
+              content: "Hey folks",
+              createdAt: baseTs + 20_000,
+              editedAt: null,
+              deletedAt: null,
+              attachments: [],
+              metadata: {},
+              replyToId: null,
+              forwardedFrom: null,
+            },
+          },
+        };
+      },
+    );
+
+    const { container, rerender } = render(
+      <ChatProvider client={client}>
+        <ChatApp channelId="101" />
+      </ChatProvider>,
+    );
+
+    // 1-on-1 DM: zero sender name labels rendered above bubbles.
+    expect(container.querySelectorAll(".ch-message-sender").length).toBe(0);
+
+    const dmMsg = (id: string) =>
+      container.querySelector(
+        `[data-ch-message][data-message-id="${id}"]`,
+      ) as HTMLElement;
+
+    // 3-message incoming burst: avatar only on last message; spacer on first & middle.
+    expect(dmMsg("601").getAttribute("data-group-position")).toBe("first");
+    expect(dmMsg("601").getAttribute("data-grouped-prev")).toBe("false");
+    expect(dmMsg("601").querySelector(".ch-message-avatar")).toBeNull();
+    expect(dmMsg("601").querySelector(".ch-message-avatar-spacer")).not.toBeNull();
+
+    expect(dmMsg("602").getAttribute("data-group-position")).toBe("middle");
+    expect(dmMsg("602").getAttribute("data-grouped-prev")).toBe("true");
+    expect(dmMsg("602").querySelector(".ch-message-avatar")).toBeNull();
+    expect(dmMsg("602").querySelector(".ch-message-avatar-spacer")).not.toBeNull();
+
+    expect(dmMsg("603").getAttribute("data-group-position")).toBe("last");
+    expect(dmMsg("603").getAttribute("data-grouped-prev")).toBe("true");
+    expect(dmMsg("603").querySelector(".ch-message-avatar")).not.toBeNull();
+    expect(dmMsg("603").querySelector(".ch-message-avatar-spacer")).toBeNull();
+
+    // >5 minute gap starts a fresh standalone burst with its own avatar.
+    expect(dmMsg("604").getAttribute("data-group-position")).toBe("single");
+    expect(dmMsg("604").getAttribute("data-grouped-prev")).toBe("false");
+    expect(dmMsg("604").querySelector(".ch-message-avatar")).not.toBeNull();
+
+    // Outgoing burst groups cleanly without avatars or spacers.
+    expect(dmMsg("605").getAttribute("data-group-position")).toBe("first");
+    expect(dmMsg("606").getAttribute("data-group-position")).toBe("last");
+    expect(dmMsg("606").getAttribute("data-grouped-prev")).toBe("true");
+    expect(dmMsg("606").querySelector(".ch-message-avatar")).toBeNull();
+    expect(dmMsg("606").querySelector(".ch-message-avatar-spacer")).toBeNull();
+
+    // Group channel: sender name appears once at start of burst, avatar once at end of burst.
+    rerender(
+      <ChatProvider client={client}>
+        <ChatApp channelId="102" />
+      </ChatProvider>,
+    );
+
+    const grpMsg = (id: string) =>
+      container.querySelector(
+        `[data-ch-message][data-message-id="${id}"]`,
+      ) as HTMLElement;
+
+    expect(grpMsg("701").querySelector(".ch-message-sender")?.textContent).toBe(
+      "Alice",
+    );
+    expect(grpMsg("701").querySelector(".ch-message-avatar")).toBeNull();
+    expect(grpMsg("701").querySelector(".ch-message-avatar-spacer")).not.toBeNull();
+
+    expect(grpMsg("702").querySelector(".ch-message-sender")).toBeNull();
+    expect(grpMsg("702").querySelector(".ch-message-avatar")).not.toBeNull();
+    expect(grpMsg("702").querySelector(".ch-message-avatar-spacer")).toBeNull();
+
+    expect(grpMsg("703").getAttribute("data-group-position")).toBe("single");
+    expect(grpMsg("703").querySelector(".ch-message-sender")?.textContent).toBe(
+      "Bob",
+    );
+    expect(grpMsg("703").querySelector(".ch-message-avatar")).not.toBeNull();
+
+    client.destroy();
+  });
 });

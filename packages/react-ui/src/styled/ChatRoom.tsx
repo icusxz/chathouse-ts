@@ -37,6 +37,10 @@ export interface ChatRoomProps {
   theme?: "light" | "dark" | "system";
 }
 
+const MESSAGE_GROUP_WINDOW_MS = 5 * 60_000;
+
+type MessageGroupPosition = "single" | "first" | "middle" | "last";
+
 function initials(label: string): string {
   const parts = label.trim().split(/\s+/);
   return ((parts[0]?.[0] ?? "") + (parts[1]?.[0] ?? "")).toUpperCase() || "?";
@@ -45,10 +49,16 @@ function initials(label: string): string {
 function StyledMessageRow({
   message,
   showSenderName,
+  showAvatar,
+  groupPosition,
+  groupedWithPrev,
   onForward,
 }: {
   message: ChatMessage;
   showSenderName: boolean;
+  showAvatar: boolean;
+  groupPosition: MessageGroupPosition;
+  groupedWithPrev: boolean;
   onForward?: (msg: ChatMessage) => void;
 }) {
   const client = useChatClient();
@@ -63,20 +73,29 @@ function StyledMessageRow({
   const senderAvatar = message.sender?.avatarUrl ?? null;
 
   return (
-    <Chat.Message message={message} className="ch-message">
+    <Chat.Message
+      message={message}
+      className="ch-message"
+      data-group-position={groupPosition}
+      data-grouped-prev={groupedWithPrev ? "true" : "false"}
+    >
       {!message.isMine && showSenderName ? (
         <span className="ch-message-sender">{senderLabel}</span>
       ) : null}
 
       <div className="ch-message-bubble-row">
         {!message.isMine ? (
-          <span className="ch-message-avatar" aria-hidden="true">
-            {senderAvatar ? (
-              <img src={senderAvatar} alt={senderLabel} />
-            ) : (
-              initials(senderLabel)
-            )}
-          </span>
+          showAvatar ? (
+            <span className="ch-message-avatar" aria-hidden="true">
+              {senderAvatar ? (
+                <img src={senderAvatar} alt={senderLabel} />
+              ) : (
+                initials(senderLabel)
+              )}
+            </span>
+          ) : (
+            <span className="ch-message-avatar-spacer" aria-hidden="true" />
+          )
         ) : null}
 
         <div className="ch-message-bubble">
@@ -387,16 +406,40 @@ export function ChatRoom({
                 <div className="ch-empty">No messages yet. Say hello!</div>
               ) : (
                 messages.map((m, idx) => {
-                  const prev = idx > 0 ? messages[idx - 1] : null;
+                  const prev = idx > 0 ? (messages[idx - 1] ?? null) : null;
+                  const next =
+                    idx < messages.length - 1
+                      ? (messages[idx + 1] ?? null)
+                      : null;
+                  const sameAsPrev =
+                    prev !== null &&
+                    prev.senderId === m.senderId &&
+                    Math.abs(m.createdAt - prev.createdAt) <=
+                      MESSAGE_GROUP_WINDOW_MS;
+                  const sameAsNext =
+                    next !== null &&
+                    next.senderId === m.senderId &&
+                    Math.abs(next.createdAt - m.createdAt) <=
+                      MESSAGE_GROUP_WINDOW_MS;
+                  const groupPosition: MessageGroupPosition =
+                    sameAsPrev && sameAsNext
+                      ? "middle"
+                      : sameAsPrev
+                        ? "last"
+                        : sameAsNext
+                          ? "first"
+                          : "single";
                   const showSenderName =
-                    !prev ||
-                    prev.senderId !== m.senderId ||
-                    m.createdAt - prev.createdAt > 5 * 60_000;
+                    channel?.channelType === "group" && !sameAsPrev;
+                  const showAvatar = !sameAsNext;
                   return (
                     <StyledMessageRow
                       key={m.clientMsgId ?? m.id}
                       message={m}
                       showSenderName={showSenderName}
+                      showAvatar={showAvatar}
+                      groupPosition={groupPosition}
+                      groupedWithPrev={sameAsPrev}
                       onForward={onForwardMessage}
                     />
                   );
