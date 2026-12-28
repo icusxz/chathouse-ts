@@ -134,6 +134,7 @@ describe("SubscriptionCoordinator", () => {
 
     // Both channels share the inbox tier -> batched into a single JoinChannels call
     coord.acquireMany(["10", "11"], "inbox");
+    expect(INBOX_EVENT_EXCLUSIONS.typing).toBe(false);
     expect(INBOX_EVENT_EXCLUSIONS.presence).toBe(false);
     expect(INBOX_EVENT_EXCLUSIONS.readReceipts).toBe(false);
 

@@ -47,11 +47,11 @@ export type SubscriptionMode =
 
 /**
  * Inbox-tier exclusions for top visible/recent conversations:
- * suppresses high-churn typing & reactions while keeping live presence dots,
+ * suppresses reactions while keeping live typing indicators, presence dots,
  * DM read/delivery receipt ticks, and channel metadata/member updates fresh.
  */
 export const INBOX_EVENT_EXCLUSIONS: Required<ChannelEventExclusions> = {
-  typing: true,
+  typing: false,
   presence: false,
   readReceipts: false,
   deliveryReceipts: false,

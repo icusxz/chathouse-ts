@@ -59,7 +59,12 @@ export function ImageLightbox({
               </Dialog.Close>
             </div>
           </div>
-          <div data-ch-lightbox-stage="">
+          <div
+            data-ch-lightbox-stage=""
+            onClick={(e) => {
+              if (e.target === e.currentTarget) onOpenChange(false);
+            }}
+          >
             <img src={url} alt={filename} data-ch-lightbox-img="" />
           </div>
         </Dialog.Content>

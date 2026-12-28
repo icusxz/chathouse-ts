@@ -159,10 +159,18 @@ export const ChatRoomPrimitive = forwardRef<
 ) {
   const client = useChatClient();
   useChannel(channelId, { mode });
-  const [replyTo, setReplyTo] = useState<ChatMessage | null>(null);
-  const [editingMessage, setEditingMessage] = useState<ChatMessage | null>(
+  const [replyTo, setReplyToState] = useState<ChatMessage | null>(null);
+  const [editingMessage, setEditingMessageState] = useState<ChatMessage | null>(
     null,
   );
+  const setReplyTo = useCallback((msg: ChatMessage | null) => {
+    setReplyToState(msg);
+    if (msg) setEditingMessageState(null);
+  }, []);
+  const setEditingMessage = useCallback((msg: ChatMessage | null) => {
+    setEditingMessageState(msg);
+    if (msg) setReplyToState(null);
+  }, []);
   const [isAtBottom, setIsAtBottomState] = useState(true);
   const [unseenBelowCount, setUnseenBelowCount] = useState(0);
   const [latestConfirmedMessageId, setLatestConfirmedMessageId] = useState<
@@ -214,16 +222,16 @@ export const ChatRoomPrimitive = forwardRef<
       "message:deleted",
       ({ channelId: deletedChId, messageId }) => {
         if (deletedChId !== channelId) return;
-        setReplyTo((cur) => (cur?.id === messageId ? null : cur));
-        setEditingMessage((cur) => (cur?.id === messageId ? null : cur));
+        setReplyToState((cur) => (cur?.id === messageId ? null : cur));
+        setEditingMessageState((cur) => (cur?.id === messageId ? null : cur));
       },
     );
   }, [client, channelId]);
 
   // Clear draft reply/edit targets and highlight state when switching channels.
   useEffect(() => {
-    setReplyTo(null);
-    setEditingMessage(null);
+    setReplyToState(null);
+    setEditingMessageState(null);
     setIsAtBottom(true);
     setUnseenBelowCount(0);
     setLatestConfirmedMessageId(null);
@@ -573,13 +581,14 @@ export const ChatMessageListPrimitive = forwardRef<
 // Chat.Message & Sub-Primitives
 // ---------------------------------------------------------------------------
 
+const SWIPE_LOCK_THRESHOLD_PX = 14;
 const SWIPE_REPLY_THRESHOLD_PX = 44;
 const SWIPE_REPLY_MAX_PX = 64;
 
 export interface ChatMessagePrimitiveProps extends HTMLAttributes<HTMLElement> {
   message: ChatMessage;
   asChild?: boolean;
-  /** Enable touch swipe-to-reply gesture on non-deleted messages (default `true`). */
+  /** Enable slide-right-to-reply gesture on non-deleted messages (default `true`). */
   enableSwipeToReply?: boolean;
 }
 
@@ -604,12 +613,15 @@ export const ChatMessagePrimitive = forwardRef<
   const { highlightedMessageId, registerMessageElement, setReplyTo } =
     useChatRoomContext();
   const [swipeX, setSwipeX] = useState(0);
+  const [isSwiping, setIsSwiping] = useState(false);
   const swipeRef = useRef<{
     pointerId: number;
+    pointerType: string;
     startX: number;
     startY: number;
     locked: "horizontal" | "vertical" | null;
-    triggered: boolean;
+    offset: number;
+    vibrated: boolean;
   } | null>(null);
 
   const setRefs = useCallback(
@@ -629,13 +641,30 @@ export const ChatMessagePrimitive = forwardRef<
 
   const handlePointerDown = (e: PointerEvent<HTMLElement>) => {
     onPointerDown?.(e);
-    if (!canSwipe || e.pointerType !== "touch") return;
+    if (!canSwipe) return;
+    if (
+      e.pointerType !== "touch" &&
+      e.pointerType !== "pen" &&
+      !(e.pointerType === "mouse" && e.button === 0)
+    ) {
+      return;
+    }
+    const target = e.target as HTMLElement | null;
+    if (
+      target?.closest(
+        'button, a, textarea, input, audio, [role="slider"], [role="menuitem"]',
+      )
+    ) {
+      return;
+    }
     swipeRef.current = {
       pointerId: e.pointerId,
+      pointerType: e.pointerType,
       startX: e.clientX,
       startY: e.clientY,
       locked: null,
-      triggered: false,
+      offset: 0,
+      vibrated: false,
     };
   };
 
@@ -643,6 +672,10 @@ export const ChatMessagePrimitive = forwardRef<
     onPointerMove?.(e);
     const s = swipeRef.current;
     if (!s || s.pointerId !== e.pointerId) return;
+    if (s.pointerType === "mouse" && (e.buttons & 1) === 0) {
+      finishSwipe(e, true);
+      return;
+    }
     const dx = e.clientX - s.startX;
     const dy = e.clientY - s.startY;
 
@@ -651,19 +684,32 @@ export const ChatMessagePrimitive = forwardRef<
         s.locked = "vertical";
         return;
       }
-      if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy)) {
+      if (dx > SWIPE_LOCK_THRESHOLD_PX && dx > Math.abs(dy) * 1.4) {
         s.locked = "horizontal";
+        setIsSwiping(true);
+        try {
+          e.currentTarget.setPointerCapture?.(e.pointerId);
+        } catch {
+          // ignore if capture is unsupported (e.g. jsdom)
+        }
+        if (s.pointerType === "mouse" && typeof window !== "undefined") {
+          window.getSelection?.()?.removeAllRanges();
+        }
       } else {
         return;
       }
     }
     if (s.locked !== "horizontal") return;
 
-    const directional = message.isMine ? Math.max(0, -dx) : Math.max(0, dx);
-    const clamped = Math.min(SWIPE_REPLY_MAX_PX, directional);
-    setSwipeX(message.isMine ? -clamped : clamped);
-    if (clamped >= SWIPE_REPLY_THRESHOLD_PX && !s.triggered) {
-      s.triggered = true;
+    const clamped = Math.max(
+      0,
+      Math.min(SWIPE_REPLY_MAX_PX, dx - SWIPE_LOCK_THRESHOLD_PX),
+    );
+    s.offset = clamped;
+    setSwipeX(clamped);
+
+    if (clamped >= SWIPE_REPLY_THRESHOLD_PX && !s.vibrated) {
+      s.vibrated = true;
       if (
         typeof navigator !== "undefined" &&
         typeof navigator.vibrate === "function"
@@ -674,16 +720,31 @@ export const ChatMessagePrimitive = forwardRef<
           // ignore
         }
       }
+    } else if (clamped < SWIPE_REPLY_THRESHOLD_PX - 8) {
+      s.vibrated = false;
     }
   };
 
   const finishSwipe = (e: PointerEvent<HTMLElement>, cancelled: boolean) => {
     const s = swipeRef.current;
+    if (!s || s.pointerId !== e.pointerId) return;
     swipeRef.current = null;
-    if (s && s.pointerId === e.pointerId && s.triggered && !cancelled) {
+    try {
+      if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
+    }
+    const shouldReply =
+      !cancelled &&
+      s.locked === "horizontal" &&
+      s.offset >= SWIPE_REPLY_THRESHOLD_PX;
+    setIsSwiping(false);
+    setSwipeX(0);
+    if (shouldReply) {
       setReplyTo(message);
     }
-    setSwipeX(0);
   };
 
   const handlePointerUp = (e: PointerEvent<HTMLElement>) => {
@@ -698,12 +759,13 @@ export const ChatMessagePrimitive = forwardRef<
 
   const Comp = asChild ? Slot.Root : "article";
   const isHighlighted = highlightedMessageId === message.id;
+  const swipeProgress = Math.min(1, swipeX / SWIPE_REPLY_THRESHOLD_PX);
+  const swipeReady = swipeX >= SWIPE_REPLY_THRESHOLD_PX;
   const mergedStyle =
-    swipeX !== 0
+    swipeX > 0
       ? {
           ...style,
           transform: `translateX(${swipeX}px)`,
-          transition: "none",
         }
       : style;
 
@@ -720,6 +782,7 @@ export const ChatMessagePrimitive = forwardRef<
         data-forwarded={message.forwardedFrom ? "true" : "false"}
         data-highlighted={isHighlighted ? "true" : "false"}
         data-has-reactions={message.reactions.length > 0 ? "true" : "false"}
+        data-swiping={isSwiping ? "true" : "false"}
         style={mergedStyle}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
@@ -727,6 +790,19 @@ export const ChatMessagePrimitive = forwardRef<
         onPointerCancel={handlePointerCancel}
         {...rest}
       >
+        {!asChild && swipeX > 0 ? (
+          <span
+            data-ch-swipe-indicator=""
+            data-ready={swipeReady ? "true" : "false"}
+            aria-hidden="true"
+            style={{
+              opacity: Math.max(0.25, swipeProgress),
+              transform: `translate3d(${-swipeX}px, -50%, 0) scale(${0.75 + swipeProgress * 0.25})`,
+            }}
+          >
+            <ReplyIcon size={14} />
+          </span>
+        ) : null}
         {children}
       </Comp>
     </ChatMessageContext.Provider>
@@ -819,6 +895,8 @@ function useNearViewport(ref: React.RefObject<HTMLElement | null>): boolean {
   return visible;
 }
 
+let activeVoiceAudio: HTMLAudioElement | null = null;
+
 function VoiceNotePlayer({
   url,
   attachment,
@@ -853,9 +931,19 @@ function VoiceNotePlayer({
     const onTimeUpdate = () => {
       setCurrentTimeMs(Math.round(el.currentTime * 1000));
     };
-    const onPlay = () => setIsPlaying(true);
-    const onPause = () => setIsPlaying(false);
+    const onPlay = () => {
+      if (activeVoiceAudio && activeVoiceAudio !== el) {
+        activeVoiceAudio.pause();
+      }
+      activeVoiceAudio = el;
+      setIsPlaying(true);
+    };
+    const onPause = () => {
+      if (activeVoiceAudio === el) activeVoiceAudio = null;
+      setIsPlaying(false);
+    };
     const onEnded = () => {
+      if (activeVoiceAudio === el) activeVoiceAudio = null;
       setIsPlaying(false);
       setCurrentTimeMs(0);
     };
@@ -868,6 +956,7 @@ function VoiceNotePlayer({
 
     return () => {
       el.pause();
+      if (activeVoiceAudio === el) activeVoiceAudio = null;
       el.removeEventListener("loadedmetadata", onLoaded);
       el.removeEventListener("timeupdate", onTimeUpdate);
       el.removeEventListener("play", onPlay);
@@ -1206,6 +1295,8 @@ export interface ChatMessageActionsProps {
   trigger?: ReactNode;
   contentClassName?: string;
   itemClassName?: string;
+  /** Quick reaction emojis rendered at the top of the actions menu (helpful on touch devices). */
+  quickEmojis?: readonly string[];
   onForward?: (message: ChatMessage) => void;
 }
 
@@ -1213,13 +1304,20 @@ export function ChatMessageActions({
   trigger,
   contentClassName,
   itemClassName,
+  quickEmojis = DEFAULT_QUICK_EMOJIS,
   onForward,
 }: ChatMessageActionsProps) {
+  const client = useChatClient();
   const { setReplyTo, setEditingMessage } = useChatRoomContext();
   const message = useChatMessageContext();
   const { remove } = useMessageActions(message.channelId);
 
   if (message.isDeleted) return null;
+
+  const canReact =
+    message.status !== "sending" &&
+    message.status !== "uploading" &&
+    quickEmojis.length > 0;
 
   return (
     <DropdownMenu.Root>
@@ -1240,6 +1338,28 @@ export function ChatMessageActions({
           data-ch-actions-menu=""
           className={contentClassName}
         >
+          {canReact ? (
+            <>
+              <div data-ch-actions-reactions="">
+                {quickEmojis.map((emoji) => (
+                  <DropdownMenu.Item
+                    key={emoji}
+                    data-ch-reaction-option=""
+                    onSelect={() =>
+                      void client.toggleReaction(
+                        message.channelId,
+                        message.id,
+                        emoji,
+                      )
+                    }
+                  >
+                    {emoji}
+                  </DropdownMenu.Item>
+                ))}
+              </div>
+              <DropdownMenu.Separator data-ch-actions-separator="" />
+            </>
+          ) : null}
           <DropdownMenu.Item
             data-ch-actions-item=""
             className={itemClassName}
@@ -1587,6 +1707,9 @@ export function ChatComposerPrimitive({
       setReplyTo(null);
       onSent?.(msg);
     } catch (err) {
+      setValidationError(
+        err instanceof Error ? err.message : "Failed to send voice note.",
+      );
       onError?.(err);
     } finally {
       setIsSubmitting(false);
@@ -1800,7 +1923,14 @@ export function ChatComposerPrimitive({
 
       {editingMessage ? (
         <div data-ch-composer-banner="" data-banner-kind="edit">
-          <span>Editing message</span>
+          <div data-ch-composer-banner-body="">
+            <span>
+              <strong>Editing message</strong>
+              {editingMessage.content
+                ? `: ${editingMessage.content.slice(0, 96)}`
+                : ""}
+            </span>
+          </div>
           <button
             type="button"
             onClick={() => {

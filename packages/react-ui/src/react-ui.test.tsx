@@ -581,4 +581,194 @@ describe("@chathouse/react-ui drop-in components", () => {
       });
     }
   });
+
+  it("slides right to reply on both own and incoming messages, cancels if dragged back, and highlights Online status in header", () => {
+    const client = createChatClient({
+      baseUrl: "https://mock.chathouse.local",
+      session: { token: "tok" },
+      userId: "me",
+      options: {
+        autoConnect: false,
+        autoJoinConversationsInBackground: false,
+        tabHiddenDowngradeDelayMs: 0,
+      },
+      platform: { fetch: async () => new Response("{}", { status: 200 }) },
+    });
+
+    getChatClientStore(client).update(
+      [CHAT_TOPICS.conversations, CHAT_TOPICS.messages("10")],
+      (s) => {
+        const conversationsById = {
+          "10": {
+            channelId: "10",
+            channelType: "dm" as const,
+            name: null,
+            displayTitle: "Emma",
+            isPublic: false,
+            metadata: {},
+            createdAt: 1_700_000_000_000,
+            otherUser: {
+              userId: "emma",
+              displayName: "Emma",
+              avatarUrl: null,
+              isOnline: true,
+              joinedAt: 1_700_000_000_000,
+              lastReceivedMessageId: null,
+              lastReadMessageId: null,
+            },
+            lastReceivedMessageId: null,
+            lastReadMessageId: null,
+            lastMessage: null,
+            unreadCount: 0,
+            hasUnread: false,
+            mutedUntil: null,
+          },
+        };
+        const tl = createEmptyTimeline();
+        tl.initialized = true;
+        tl.messageIds = ["401", "402"];
+        return {
+          ...s,
+          conversationsById,
+          sortedConversationIds:
+            sortConversationIdsByActivity(conversationsById),
+          inbox: { ...s.inbox, initialized: true },
+          timelines: { "10": tl },
+          messagesById: {
+            "401": {
+              id: "401",
+              channelId: "10",
+              senderId: "emma",
+              content: "Hi there!",
+              createdAt: 1_700_000_001_000,
+              editedAt: null,
+              deletedAt: null,
+              attachments: [],
+              metadata: {},
+              replyToId: null,
+              forwardedFrom: null,
+            },
+            "402": {
+              id: "402",
+              channelId: "10",
+              senderId: "me",
+              content: "My own message",
+              createdAt: 1_700_000_002_000,
+              editedAt: null,
+              deletedAt: null,
+              attachments: [],
+              metadata: {},
+              replyToId: null,
+              forwardedFrom: null,
+            },
+          },
+        };
+      },
+    );
+
+    const { container } = render(
+      <ChatProvider client={client}>
+        <ChatApp initialChannelId="10" />
+      </ChatProvider>,
+    );
+
+    // Room header marks "Online" subtitle with data-online="true" and renders peer presence dot.
+    const subtitle = container.querySelector(".ch-room-subtitle");
+    expect(subtitle?.textContent).toBe("Online");
+    expect(subtitle?.getAttribute("data-online")).toBe("true");
+    expect(
+      container
+        .querySelector(".ch-room-header .ch-presence-dot")
+        ?.getAttribute("data-online"),
+    ).toBe("true");
+
+    const dispatchPointer = (
+      el: HTMLElement,
+      type: "pointerdown" | "pointermove" | "pointerup",
+      init: {
+        pointerId: number;
+        pointerType: "touch" | "mouse";
+        clientX: number;
+        clientY: number;
+        button?: number;
+        buttons?: number;
+      },
+    ) => {
+      const evt = new MouseEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        clientX: init.clientX,
+        clientY: init.clientY,
+        button: init.button ?? 0,
+        buttons: init.buttons ?? 1,
+      });
+      Object.defineProperty(evt, "pointerId", { value: init.pointerId });
+      Object.defineProperty(evt, "pointerType", { value: init.pointerType });
+      fireEvent(el, evt);
+    };
+
+    // Sliding right past threshold on OWN message (402) triggers reply!
+    const ownMsg = container.querySelector(
+      '[data-ch-message][data-message-id="402"]',
+    ) as HTMLElement;
+    dispatchPointer(ownMsg, "pointerdown", {
+      pointerId: 1,
+      pointerType: "touch",
+      clientX: 100,
+      clientY: 200,
+    });
+    dispatchPointer(ownMsg, "pointermove", {
+      pointerId: 1,
+      pointerType: "touch",
+      clientX: 170,
+      clientY: 202,
+    });
+    expect(ownMsg.getAttribute("data-swiping")).toBe("true");
+    dispatchPointer(ownMsg, "pointerup", {
+      pointerId: 1,
+      pointerType: "touch",
+      clientX: 170,
+      clientY: 202,
+    });
+    expect(screen.getByPlaceholderText("Reply to You...")).toBeTruthy();
+
+    // Cancel reply, then slide right and drag BACK to start on incoming message (401) -> must NOT reply.
+    fireEvent.click(screen.getByRole("button", { name: "Cancel reply" }));
+    const otherMsg = container.querySelector(
+      '[data-ch-message][data-message-id="401"]',
+    ) as HTMLElement;
+    dispatchPointer(otherMsg, "pointerdown", {
+      pointerId: 2,
+      pointerType: "mouse",
+      clientX: 100,
+      clientY: 200,
+      button: 0,
+      buttons: 1,
+    });
+    dispatchPointer(otherMsg, "pointermove", {
+      pointerId: 2,
+      pointerType: "mouse",
+      clientX: 170,
+      clientY: 200,
+      buttons: 1,
+    });
+    expect(otherMsg.getAttribute("data-swiping")).toBe("true");
+    dispatchPointer(otherMsg, "pointermove", {
+      pointerId: 2,
+      pointerType: "mouse",
+      clientX: 110,
+      clientY: 200,
+      buttons: 1,
+    });
+    dispatchPointer(otherMsg, "pointerup", {
+      pointerId: 2,
+      pointerType: "mouse",
+      clientX: 110,
+      clientY: 200,
+      buttons: 0,
+    });
+    expect(screen.queryByPlaceholderText(/Reply to/)).toBeNull();
+
+    client.destroy();
+  });
 });

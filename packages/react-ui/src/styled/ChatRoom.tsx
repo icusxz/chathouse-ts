@@ -37,11 +37,18 @@ export interface ChatRoomProps {
   theme?: "light" | "dark" | "system";
 }
 
+function initials(label: string): string {
+  const parts = label.trim().split(/\s+/);
+  return ((parts[0]?.[0] ?? "") + (parts[1]?.[0] ?? "")).toUpperCase() || "?";
+}
+
 function StyledMessageRow({
   message,
+  showSenderName,
   onForward,
 }: {
   message: ChatMessage;
+  showSenderName: boolean;
   onForward?: (msg: ChatMessage) => void;
 }) {
   const client = useChatClient();
@@ -52,16 +59,26 @@ function StyledMessageRow({
     !message.isDeleted &&
     message.status !== "sending" &&
     message.status !== "uploading";
+  const senderLabel = message.sender?.displayName || message.senderId;
+  const senderAvatar = message.sender?.avatarUrl ?? null;
 
   return (
     <Chat.Message message={message} className="ch-message">
-      {!message.isMine ? (
-        <span className="ch-message-sender">
-          {message.sender?.displayName || message.senderId}
-        </span>
+      {!message.isMine && showSenderName ? (
+        <span className="ch-message-sender">{senderLabel}</span>
       ) : null}
 
       <div className="ch-message-bubble-row">
+        {!message.isMine ? (
+          <span className="ch-message-avatar" aria-hidden="true">
+            {senderAvatar ? (
+              <img src={senderAvatar} alt={senderLabel} />
+            ) : (
+              initials(senderLabel)
+            )}
+          </span>
+        ) : null}
+
         <div className="ch-message-bubble">
           {message.forwardedFrom && !message.isDeleted ? (
             <div className="ch-message-forwarded">Forwarded</div>
@@ -82,7 +99,7 @@ function StyledMessageRow({
             {isActionable ? (
               <button
                 type="button"
-                className="ch-icon-btn"
+                className="ch-icon-btn ch-message-tool-desktop"
                 aria-label="Reply"
                 onClick={() => setReplyTo(message)}
               >
@@ -93,7 +110,7 @@ function StyledMessageRow({
               trigger={
                 <button
                   type="button"
-                  className="ch-icon-btn"
+                  className="ch-icon-btn ch-message-tool-desktop"
                   aria-label="Add reaction"
                 >
                   <SmileIcon size={14} />
@@ -105,7 +122,7 @@ function StyledMessageRow({
               trigger={
                 <button
                   type="button"
-                  className="ch-icon-btn"
+                  className="ch-icon-btn ch-message-tool-menu"
                   aria-label="Message actions"
                 >
                   <MoreHorizontalIcon size={14} />
@@ -234,6 +251,12 @@ export function ChatRoom({
     mode: "manual",
   });
   const { onlineCount } = usePresence(channelId);
+  const roomTitle = channel?.displayTitle || `Channel ${channelId}`;
+  const isDmPeer = channel?.channelType === "dm" && channel.otherUser !== null;
+  const headerAvatar = channel?.otherUser?.avatarUrl ?? null;
+  const isOnline = isDmPeer
+    ? Boolean(channel?.otherUser?.isOnline)
+    : onlineCount > 0;
 
   return (
     <Chat.Room
@@ -258,11 +281,28 @@ export function ChatRoom({
               <ArrowLeftIcon size={16} />
             </button>
           ) : null}
+          {channel ? (
+            <span className="ch-avatar ch-room-avatar">
+              {headerAvatar ? (
+                <img src={headerAvatar} alt={roomTitle} />
+              ) : (
+                initials(roomTitle)
+              )}
+              {isDmPeer ? (
+                <span
+                  className="ch-presence-dot"
+                  data-online={channel.otherUser!.isOnline ? "true" : "false"}
+                  aria-label={channel.otherUser!.isOnline ? "Online" : "Offline"}
+                />
+              ) : null}
+            </span>
+          ) : null}
           <div className="ch-room-header-info">
-            <h3 className="ch-room-title">
-              {channel?.displayTitle || `Channel ${channelId}`}
-            </h3>
-            <div className="ch-room-subtitle">
+            <h3 className="ch-room-title">{roomTitle}</h3>
+            <div
+              className="ch-room-subtitle"
+              data-online={isOnline ? "true" : "false"}
+            >
               {channel?.channelType === "dm"
                 ? channel.otherUser?.isOnline
                   ? "Online"
@@ -346,13 +386,21 @@ export function ChatRoom({
               ) : messages.length === 0 ? (
                 <div className="ch-empty">No messages yet. Say hello!</div>
               ) : (
-                messages.map((m) => (
-                  <StyledMessageRow
-                    key={m.clientMsgId ?? m.id}
-                    message={m}
-                    onForward={onForwardMessage}
-                  />
-                ))
+                messages.map((m, idx) => {
+                  const prev = idx > 0 ? messages[idx - 1] : null;
+                  const showSenderName =
+                    !prev ||
+                    prev.senderId !== m.senderId ||
+                    m.createdAt - prev.createdAt > 5 * 60_000;
+                  return (
+                    <StyledMessageRow
+                      key={m.clientMsgId ?? m.id}
+                      message={m}
+                      showSenderName={showSenderName}
+                      onForward={onForwardMessage}
+                    />
+                  );
+                })
               )}
               <Chat.ReadObserver />
             </>
