@@ -8,6 +8,8 @@ import type {
 import type { ThreadCommentMetadata } from "@chathouse/shared";
 import { useComment, useThread } from "@chathouse/threads-react";
 import { Thread } from "../primitives/threads";
+import { CollapsibleText } from "../text/CollapsibleText";
+import { MarkdownText } from "../text/markdown";
 import { PinIcon } from "../icons";
 
 export interface ThreadViewProps {
@@ -21,6 +23,10 @@ export interface ThreadViewProps {
   renderCommentBadge?: (comment: Comment) => ReactNode;
   /** Optional custom metadata row rendered above each comment's body (e.g. star rating). */
   renderCommentMeta?: (comment: Comment) => ReactNode;
+  /** Render comment text using safe Markdown formatting (default `false`, plain text). */
+  enableMarkdown?: boolean;
+  /** Optional custom renderer for non-deleted comment body (overrides plain-text / Markdown rendering). */
+  renderCommentBody?: (comment: Comment) => ReactNode;
   /** Placeholder text for the root comment composer. */
   composerPlaceholder?: string;
   /** Submit label for the root comment composer. */
@@ -38,13 +44,17 @@ export interface ThreadViewProps {
 function StyledCommentNode({
   comment,
   pageSize,
+  enableMarkdown,
   renderCommentBadge,
   renderCommentMeta,
+  renderCommentBody,
 }: {
   comment: Comment;
   pageSize: number;
+  enableMarkdown: boolean;
   renderCommentBadge?: (comment: Comment) => ReactNode;
   renderCommentMeta?: (comment: Comment) => ReactNode;
+  renderCommentBody?: (comment: Comment) => ReactNode;
 }) {
   const { edit, remove } = useComment(comment.threadId, comment.id);
   const [replyOpen, setReplyOpen] = useState(false);
@@ -109,7 +119,15 @@ function StyledCommentNode({
           {comment.isDeleted ? (
             <span className="ch-comment-deleted">Comment deleted</span>
           ) : (
-            comment.body
+            <CollapsibleText rawText={comment.body} variant="thread">
+              {renderCommentBody ? (
+                renderCommentBody(comment)
+              ) : enableMarkdown ? (
+                <MarkdownText text={comment.body} />
+              ) : (
+                comment.body
+              )}
+            </CollapsibleText>
           )}
         </div>
       )}
@@ -205,8 +223,10 @@ function StyledCommentNode({
                           key={child.id}
                           comment={child}
                           pageSize={pageSize}
+                          enableMarkdown={enableMarkdown}
                           renderCommentBadge={renderCommentBadge}
                           renderCommentMeta={renderCommentMeta}
+                          renderCommentBody={renderCommentBody}
                         />
                       ))
                     )}
@@ -280,6 +300,8 @@ export function ThreadView({
   renderHeaderExtra,
   renderCommentBadge,
   renderCommentMeta,
+  enableMarkdown = false,
+  renderCommentBody,
   composerPlaceholder,
   composerSubmitLabel,
   composerMetadata,
@@ -317,8 +339,10 @@ export function ThreadView({
                   key={c.id}
                   comment={c}
                   pageSize={pageSize}
+                  enableMarkdown={enableMarkdown}
                   renderCommentBadge={renderCommentBadge}
                   renderCommentMeta={renderCommentMeta}
+                  renderCommentBody={renderCommentBody}
                 />
               ))
             )}

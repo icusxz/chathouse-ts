@@ -24,6 +24,10 @@ export interface ChatAppProps {
   showMuteToggle?: boolean;
   /** Enable browser voice note recording when supported and permitted by app config (default `true`). */
   enableVoiceRecording?: boolean;
+  /** Render message text using safe Markdown formatting (default `false`, plain text). */
+  enableMarkdown?: boolean;
+  /** Optional custom renderer for non-deleted message text (overrides plain-text / Markdown rendering). */
+  renderMessageContent?: (message: ChatMessage) => ReactNode;
   onForwardMessage?: (message: ChatMessage) => void;
   /** Notified whenever the active room's message list scrolls away from / back to the bottom. */
   onAtBottomChange?: (atBottom: boolean) => void;
@@ -48,6 +52,8 @@ export function ChatApp({
   roomHeaderActions,
   showMuteToggle = true,
   enableVoiceRecording = true,
+  enableMarkdown = false,
+  renderMessageContent,
   onForwardMessage,
   onAtBottomChange,
   emptyState,
@@ -87,6 +93,8 @@ export function ChatApp({
           headerActions={roomHeaderActions}
           showMuteToggle={showMuteToggle}
           enableVoiceRecording={enableVoiceRecording}
+          enableMarkdown={enableMarkdown}
+          renderMessageContent={renderMessageContent}
           onForwardMessage={onForwardMessage}
           onAtBottomChange={onAtBottomChange}
           onBack={() => handleSelect(null)}

@@ -1526,4 +1526,406 @@ describe("@chathouse/react-ui drop-in components", () => {
       client.destroy();
     }
   });
+
+  it("folds long chat messages with Read more / Show less while keeping short messages unfolded", () => {
+    const client = createChatClient({
+      baseUrl: "https://mock.chathouse.local",
+      session: { token: "tok" },
+      userId: "me",
+      options: {
+        autoConnect: false,
+        autoJoinConversationsInBackground: false,
+        tabHiddenDowngradeDelayMs: 0,
+      },
+      platform: { fetch: async () => new Response("{}", { status: 200 }) },
+    });
+
+    const longBody = "Long message text ".repeat(45).trim();
+    getChatClientStore(client).update(
+      [CHAT_TOPICS.conversations, CHAT_TOPICS.messages("10")],
+      (s) => {
+        const conversationsById = {
+          "10": {
+            channelId: "10",
+            channelType: "group" as const,
+            name: "General",
+            displayTitle: "General",
+            isPublic: true,
+            metadata: {},
+            createdAt: 1_700_000_000_000,
+            otherUser: null,
+            lastReceivedMessageId: null,
+            lastReadMessageId: null,
+            lastMessage: null,
+            unreadCount: 0,
+            hasUnread: false,
+            mutedUntil: null,
+          },
+        };
+        const tl = createEmptyTimeline();
+        tl.initialized = true;
+        tl.messageIds = ["1", "2"];
+        return {
+          ...s,
+          conversationsById,
+          sortedConversationIds:
+            sortConversationIdsByActivity(conversationsById),
+          inbox: { ...s.inbox, initialized: true },
+          timelines: { "10": tl },
+          messagesById: {
+            "1": {
+              id: "1",
+              channelId: "10",
+              senderId: "alice",
+              content: "Short hello",
+              createdAt: 1_700_000_001_000,
+              editedAt: null,
+              deletedAt: null,
+              attachments: [],
+              metadata: {},
+              replyToId: null,
+              forwardedFrom: null,
+            },
+            "2": {
+              id: "2",
+              channelId: "10",
+              senderId: "alice",
+              content: longBody,
+              createdAt: 1_700_000_002_000,
+              editedAt: null,
+              deletedAt: null,
+              attachments: [],
+              metadata: {},
+              replyToId: null,
+              forwardedFrom: null,
+            },
+          },
+        };
+      },
+    );
+
+    try {
+      const { container } = render(
+        <ChatProvider client={client}>
+          <ChatApp initialChannelId="10" />
+        </ChatProvider>,
+      );
+
+      // Only the long message shows Read more
+      const toggleButtons = screen.getAllByRole("button", {
+        name: "Read more",
+      });
+      expect(toggleButtons).toHaveLength(1);
+      const toggle = toggleButtons[0]!;
+      expect(toggle.getAttribute("aria-expanded")).toBe("false");
+
+      const collapsedBodies = container.querySelectorAll(
+        '[data-ch-collapsible-body][data-collapsed="true"]',
+      );
+      expect(collapsedBodies).toHaveLength(1);
+
+      fireEvent.click(toggle);
+      expect(
+        screen.getByRole("button", { name: "Show less" }).getAttribute(
+          "aria-expanded",
+        ),
+      ).toBe("true");
+      expect(
+        container.querySelectorAll(
+          '[data-ch-collapsible-body][data-collapsed="true"]',
+        ),
+      ).toHaveLength(0);
+
+      fireEvent.click(screen.getByRole("button", { name: "Show less" }));
+      expect(
+        screen.getByRole("button", { name: "Read more" }).getAttribute(
+          "aria-expanded",
+        ),
+      ).toBe("false");
+    } finally {
+      client.destroy();
+    }
+  });
+
+  it("folds long thread comments and supports opt-in safe Markdown and custom renderers", () => {
+    const client = createThreadsClient({
+      baseUrl: "https://mock-threads.chathouse.local",
+      session: { token: "tok" },
+      userId: "me",
+      options: { autoBootstrap: false, autoHydrateVotes: false },
+      platform: { fetch: async () => new Response("{}", { status: 200 }) },
+    });
+
+    const richBody = [
+      "Check **bold**, *italic*, ~~strike~~, `inline_code`, and user_id_foo with 2 * 3 * 4.",
+      "Visit [Docs](https://chathouse.dev/docs) or https://example.com/a_(b).",
+      "Unsafe: [xss](javascript:alert(1)) and ![pixel](https://evil.example/p.png) and <script>alert(1)</script>",
+      "> Quoted line",
+      "- First item",
+      "- Second item",
+      "```ts",
+      "const x = 1;",
+      "```",
+    ].join("\n");
+
+    const longCommentBody = Array.from(
+      { length: 16 },
+      (_, idx) => `Paragraph line ${idx + 1}`,
+    ).join("\n");
+
+    const bKey = makeBranchKey("post-md", null, "hot");
+    getThreadsClientStore(client).update(
+      [THREADS_TOPICS.thread("post-md"), THREADS_TOPICS.branch(bKey)],
+      (s) => {
+        const branch = createEmptyBranch("post-md", null, "hot");
+        branch.commentIds = ["c1", "c2"];
+        branch.total = 2;
+        branch.initialized = true;
+        return {
+          ...s,
+          threadsById: {
+            "post-md": {
+              id: "post-md",
+              title: "Formatting Test",
+              subtitle: null,
+              body: null,
+              isLocked: false,
+              isArchived: false,
+              maxDepth: 6,
+              commentCount: 2,
+              attachments: [],
+              metadata: {},
+              createdAt: "2026-01-01T00:00:00Z",
+              updatedAt: "2026-01-01T00:00:00Z",
+            },
+          },
+          commentsById: {
+            c1: {
+              id: "c1",
+              threadId: "post-md",
+              parentId: null,
+              depth: 0,
+              authorId: "alice",
+              body: richBody,
+              attachments: [],
+              upvotes: 1,
+              downvotes: 0,
+              replyCount: 0,
+              isPinned: false,
+              isEdited: false,
+              isDeleted: false,
+              metadata: {},
+              createdAt: "2026-01-01T00:00:00Z",
+              updatedAt: "2026-01-01T00:00:00Z",
+            },
+            c2: {
+              id: "c2",
+              threadId: "post-md",
+              parentId: null,
+              depth: 0,
+              authorId: "bob",
+              body: longCommentBody,
+              attachments: [],
+              upvotes: 0,
+              downvotes: 0,
+              replyCount: 0,
+              isPinned: false,
+              isEdited: false,
+              isDeleted: false,
+              metadata: {},
+              createdAt: "2026-01-01T00:00:01Z",
+              updatedAt: "2026-01-01T00:00:01Z",
+            },
+          },
+          branchesByKey: { [bKey]: branch },
+        };
+      },
+    );
+
+    try {
+      // 1. Default (`enableMarkdown` omitted / false): plain text, no Markdown elements
+      const { container, rerender } = render(
+        <ThreadsProvider client={client}>
+          <ThreadView threadId="post-md" />
+        </ThreadsProvider>,
+      );
+
+      expect(container.querySelector("[data-ch-markdown]")).toBeNull();
+      expect(container.querySelector("strong")).toBeNull();
+      expect(container.querySelector("a")).toBeNull();
+      // Long comment (`c2`, 16 lines) is folded by default
+      const readMore = screen.getByRole("button", { name: "Read more" });
+      expect(readMore).toBeTruthy();
+      fireEvent.click(readMore);
+      expect(screen.getByRole("button", { name: "Show less" })).toBeTruthy();
+
+      // 2. Opt-in `enableMarkdown={true}`: safe subset rendered, XSS & images blocked
+      rerender(
+        <ThreadsProvider client={client}>
+          <ThreadView threadId="post-md" enableMarkdown />
+        </ThreadsProvider>,
+      );
+
+      expect(container.querySelector("strong")?.textContent).toBe("bold");
+      expect(container.querySelector("em")?.textContent).toBe("italic");
+      expect(container.querySelector("del")?.textContent).toBe("strike");
+      expect(container.querySelector("[data-ch-md-code]")?.textContent).toBe(
+        "inline_code",
+      );
+      expect(
+        container.querySelector("[data-ch-md-pre] code")?.textContent,
+      ).toBe("const x = 1;");
+      expect(container.querySelector("blockquote")?.textContent).toBe(
+        "Quoted line",
+      );
+      expect(
+        Array.from(container.querySelectorAll("ul li")).map(
+          (n) => n.textContent,
+        ),
+      ).toEqual(["First item", "Second item"]);
+
+      // snake_case & math remain plain text (only one <em> from `*italic*`)
+      expect(container.querySelectorAll("em")).toHaveLength(1);
+      expect(container.textContent).toContain("user_id_foo");
+      expect(container.textContent).toContain("2 * 3 * 4");
+
+      // Safe links only; javascript: rejected; raw <script> and external <img> never created
+      const links = Array.from(container.querySelectorAll("a"));
+      expect(links.map((a) => a.getAttribute("href"))).toEqual([
+        "https://chathouse.dev/docs",
+        "https://example.com/a_(b)",
+        "https://evil.example/p.png",
+      ]);
+      for (const a of links) {
+        expect(a.getAttribute("target")).toBe("_blank");
+        expect(a.getAttribute("rel")).toBe("noopener noreferrer nofollow");
+      }
+      expect(container.querySelector("script")).toBeNull();
+      expect(container.querySelector("img")).toBeNull();
+      expect(container.textContent).toContain("<script>alert(1)</script>");
+      expect(container.textContent).toContain("[xss](javascript:alert(1))");
+
+      // 3. Custom `renderCommentBody` overrides built-in plain/Markdown rendering
+      rerender(
+        <ThreadsProvider client={client}>
+          <ThreadView
+            threadId="post-md"
+            enableMarkdown
+            renderCommentBody={(c) => (
+              <span data-testid={`custom-${c.id}`}>Custom: {c.id}</span>
+            )}
+          />
+        </ThreadsProvider>,
+      );
+      expect(screen.getByTestId("custom-c1").textContent).toBe("Custom: c1");
+      expect(container.querySelector("[data-ch-markdown]")).toBeNull();
+    } finally {
+      client.destroy();
+    }
+  });
+
+  it("supports opt-in enableMarkdown and renderMessageContent on ChatApp", () => {
+    const client = createChatClient({
+      baseUrl: "https://mock.chathouse.local",
+      session: { token: "tok" },
+      userId: "me",
+      options: {
+        autoConnect: false,
+        autoJoinConversationsInBackground: false,
+        tabHiddenDowngradeDelayMs: 0,
+      },
+      platform: { fetch: async () => new Response("{}", { status: 200 }) },
+    });
+
+    getChatClientStore(client).update(
+      [CHAT_TOPICS.conversations, CHAT_TOPICS.messages("10")],
+      (s) => {
+        const conversationsById = {
+          "10": {
+            channelId: "10",
+            channelType: "group" as const,
+            name: "General",
+            displayTitle: "General",
+            isPublic: true,
+            metadata: {},
+            createdAt: 1_700_000_000_000,
+            otherUser: null,
+            lastReceivedMessageId: null,
+            lastReadMessageId: null,
+            lastMessage: null,
+            unreadCount: 0,
+            hasUnread: false,
+            mutedUntil: null,
+          },
+        };
+        const tl = createEmptyTimeline();
+        tl.initialized = true;
+        tl.messageIds = ["101"];
+        return {
+          ...s,
+          conversationsById,
+          sortedConversationIds:
+            sortConversationIdsByActivity(conversationsById),
+          inbox: { ...s.inbox, initialized: true },
+          timelines: { "10": tl },
+          messagesById: {
+            "101": {
+              id: "101",
+              channelId: "10",
+              senderId: "me",
+              content: "Ship **fast** with `ChatHouse`",
+              createdAt: 1_700_000_001_000,
+              editedAt: null,
+              deletedAt: null,
+              attachments: [],
+              metadata: {},
+              replyToId: null,
+              forwardedFrom: null,
+            },
+          },
+        };
+      },
+    );
+
+    try {
+      const { container, rerender } = render(
+        <ChatProvider client={client}>
+          <ChatApp initialChannelId="10" />
+        </ChatProvider>,
+      );
+
+      // Plain text by default
+      expect(container.querySelector("strong")).toBeNull();
+      expect(screen.getByText("Ship **fast** with `ChatHouse`")).toBeTruthy();
+
+      // Opt-in Markdown
+      rerender(
+        <ChatProvider client={client}>
+          <ChatApp initialChannelId="10" enableMarkdown />
+        </ChatProvider>,
+      );
+      expect(container.querySelector("strong")?.textContent).toBe("fast");
+      expect(container.querySelector("[data-ch-md-code]")?.textContent).toBe(
+        "ChatHouse",
+      );
+
+      // Custom renderer override
+      rerender(
+        <ChatProvider client={client}>
+          <ChatApp
+            initialChannelId="10"
+            enableMarkdown
+            renderMessageContent={(msg) => (
+              <span data-testid="custom-msg">{msg.content.toUpperCase()}</span>
+            )}
+          />
+        </ChatProvider>,
+      );
+      expect(screen.getByTestId("custom-msg").textContent).toBe(
+        "SHIP **FAST** WITH `CHATHOUSE`",
+      );
+    } finally {
+      client.destroy();
+    }
+  });
 });

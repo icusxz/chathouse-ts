@@ -7,6 +7,8 @@ import {
   usePresence,
 } from "@chathouse/chat-react";
 import { Chat, useChatRoomContext } from "../primitives/chat";
+import { CollapsibleText } from "../text/CollapsibleText";
+import { MarkdownText } from "../text/markdown";
 import {
   ArrowDownIcon,
   ArrowLeftIcon,
@@ -29,6 +31,10 @@ export interface ChatRoomProps {
   showMuteToggle?: boolean;
   /** Enable browser voice note recording when supported and permitted by app config (default `true`). */
   enableVoiceRecording?: boolean;
+  /** Render message text using safe Markdown formatting (default `false`, plain text). */
+  enableMarkdown?: boolean;
+  /** Optional custom renderer for non-deleted message text (overrides plain-text / Markdown rendering). */
+  renderMessageContent?: (message: ChatMessage) => ReactNode;
   onForwardMessage?: (message: ChatMessage) => void;
   /** Notified whenever the message list crosses the bottom scroll threshold. */
   onAtBottomChange?: (atBottom: boolean) => void;
@@ -52,6 +58,8 @@ function StyledMessageRow({
   showAvatar,
   groupPosition,
   groupedWithPrev,
+  enableMarkdown,
+  renderMessageContent,
   onForward,
 }: {
   message: ChatMessage;
@@ -59,6 +67,8 @@ function StyledMessageRow({
   showAvatar: boolean;
   groupPosition: MessageGroupPosition;
   groupedWithPrev: boolean;
+  enableMarkdown: boolean;
+  renderMessageContent?: (msg: ChatMessage) => ReactNode;
   onForward?: (msg: ChatMessage) => void;
 }) {
   const client = useChatClient();
@@ -107,7 +117,17 @@ function StyledMessageRow({
             <span>Message deleted</span>
           ) : (
             <>
-              {message.content ? <div>{message.content}</div> : null}
+              {message.content ? (
+                <CollapsibleText rawText={message.content} variant="chat">
+                  {renderMessageContent ? (
+                    renderMessageContent(message)
+                  ) : enableMarkdown ? (
+                    <MarkdownText text={message.content} />
+                  ) : (
+                    <div>{message.content}</div>
+                  )}
+                </CollapsibleText>
+              ) : null}
               <Chat.MessageAttachments />
             </>
           )}
@@ -261,6 +281,8 @@ export function ChatRoom({
   backButtonMobileOnly = false,
   showMuteToggle = true,
   enableVoiceRecording = true,
+  enableMarkdown = false,
+  renderMessageContent,
   onForwardMessage,
   onAtBottomChange,
   className,
@@ -440,6 +462,8 @@ export function ChatRoom({
                       showAvatar={showAvatar}
                       groupPosition={groupPosition}
                       groupedWithPrev={sameAsPrev}
+                      enableMarkdown={enableMarkdown}
+                      renderMessageContent={renderMessageContent}
                       onForward={onForwardMessage}
                     />
                   );
