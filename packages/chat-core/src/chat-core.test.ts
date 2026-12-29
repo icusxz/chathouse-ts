@@ -4,6 +4,7 @@ import { createChatClient, resolveMuteUntilIso } from "./client";
 import { BackgroundQueryScheduler } from "./scheduler";
 import {
   buildPreviewFromMessage,
+  CHAT_TOPICS,
   computeLastMessageReceiptStatus,
   formatUnreadBadge,
   getChatClientStore,
@@ -544,6 +545,59 @@ describe("Chat store selectors & helpers", () => {
     expect(client.getTypingUsers("10")[0]?.userId).toBe("alice");
 
     unsub();
+    client.destroy();
+  });
+
+  it("does not mutate unread state or poison read watermarks when markChannelRead runs offline", async () => {
+    const client = createChatClient({
+      baseUrl: "https://mock.chathouse.local",
+      session: { token: "tok" },
+      userId: "me",
+      options: { autoConnect: false, autoJoinConversationsInBackground: false },
+      platform: { fetch: async () => new Response("{}", { status: 200 }) },
+    });
+
+    getChatClientStore(client).update([CHAT_TOPICS.conversations], (s) => ({
+      ...s,
+      conversationsById: {
+        "10": {
+          channelId: "10",
+          channelType: "dm",
+          name: null,
+          displayTitle: "Alice",
+          isPublic: false,
+          metadata: {},
+          createdAt: 1_700_000_000_000,
+          otherUser: null,
+          lastReceivedMessageId: null,
+          lastReadMessageId: "400",
+          lastMessage: {
+            messageId: "500",
+            senderId: "alice",
+            sender: null,
+            previewText: "Ping",
+            isDeleted: false,
+            attachmentCount: 0,
+            createdAt: 1_700_000_001_000,
+          },
+          unreadCount: 1,
+          hasUnread: true,
+          mutedUntil: null,
+        },
+      },
+      sortedConversationIds: ["10"],
+    }));
+
+    await client.markChannelRead("10", "500");
+
+    const conv = client.getConversation("10");
+    expect(conv?.unreadCount).toBe(1);
+    expect(conv?.lastReadMessageId).toBe("400");
+    expect(
+      getChatClientStore(client).getState().watermarksByChannel["10"]
+        ?.myReadMessageId ?? null,
+    ).toBeNull();
+
     client.destroy();
   });
 });

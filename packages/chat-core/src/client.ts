@@ -207,6 +207,7 @@ export class ChatClient {
   >();
   private readonly requestedReplyParents = new Set<string>();
   private readonly channelsScrolledUp = new Set<string>();
+  private readonly dispatchedReadByChannel = new Map<string, string>();
   private loadedInboxPages = 0;
 
   private tabDowngradeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -428,6 +429,7 @@ export class ChatClient {
     this.earlyConfirmedByClientId.clear();
     this.clearReplyParentBatchers();
     this.channelsScrolledUp.clear();
+    this.dispatchedReadByChannel.clear();
     this.loadedInboxPages = 0;
     for (const entry of this.autoLeases.values()) {
       entry.release();
@@ -564,6 +566,7 @@ export class ChatClient {
     this.earlyConfirmedByClientId.clear();
     this.clearReplyParentBatchers();
     this.channelsScrolledUp.clear();
+    this.dispatchedReadByChannel.clear();
     this.scheduler.destroy();
     this.subscriptions.destroy();
     this.syncTracker.reset();
@@ -2132,14 +2135,27 @@ export class ChatClient {
       return;
     }
 
+    if (!this.transport.isConnected()) {
+      return;
+    }
+
     const state = this.store.getState();
+    const prevConv = state.conversationsById[channelId];
+    const prevWm = state.watermarksByChannel[channelId];
     const existing = maxSnowflake(
-      state.watermarksByChannel[channelId]?.myReadMessageId,
-      state.conversationsById[channelId]?.lastReadMessageId,
+      this.dispatchedReadByChannel.get(channelId),
+      maxSnowflake(prevWm?.myReadMessageId, prevConv?.lastReadMessageId),
     );
     if (existing && compareSnowflakeAsc(lastReadMessageId, existing) <= 0) {
       return;
     }
+
+    this.dispatchedReadByChannel.set(channelId, lastReadMessageId);
+    const prevConvRead = prevConv?.lastReadMessageId ?? null;
+    const prevUnreadCount = prevConv?.unreadCount ?? 0;
+    const prevHasUnread = prevConv?.hasUnread ?? false;
+    const prevLocalReadWatermark = prevConv?.localReadWatermarkId ?? null;
+    const prevMyRead = prevWm?.myReadMessageId ?? null;
 
     this.store.update(
       [
@@ -2149,12 +2165,18 @@ export class ChatClient {
       ],
       (s) => {
         const conv = s.conversationsById[channelId];
-        const prevWm = s.watermarksByChannel[channelId] ?? {
+        const wm = s.watermarksByChannel[channelId] ?? {
           myReadMessageId: null,
           myReceivedMessageId: null,
           peerReadByUser: {},
           peerReceivedByUser: {},
         };
+        const caughtUp =
+          !conv?.lastMessage ||
+          compareSnowflakeAsc(
+            lastReadMessageId,
+            conv.lastMessage.messageId,
+          ) >= 0;
         return {
           ...s,
           conversationsById: conv
@@ -2162,36 +2184,98 @@ export class ChatClient {
                 ...s.conversationsById,
                 [channelId]: {
                   ...conv,
-                  lastReadMessageId,
-                  unreadCount: 0,
-                  hasUnread: false,
-                  localReadWatermarkId: lastReadMessageId,
+                  lastReadMessageId:
+                    maxSnowflake(conv.lastReadMessageId, lastReadMessageId) ??
+                    lastReadMessageId,
+                  ...(caughtUp
+                    ? {
+                        unreadCount: 0,
+                        hasUnread: false,
+                        localReadWatermarkId: lastReadMessageId,
+                      }
+                    : {}),
                 },
               }
             : s.conversationsById,
           watermarksByChannel: {
             ...s.watermarksByChannel,
             [channelId]: {
-              ...prevWm,
-              myReadMessageId: lastReadMessageId,
+              ...wm,
+              myReadMessageId:
+                maxSnowflake(wm.myReadMessageId, lastReadMessageId) ??
+                lastReadMessageId,
             },
           },
         };
       },
     );
 
-    if (!this.transport.isConnected()) return;
-    await this.subscriptions.ensureJoined(channelId);
-    await this.transport.request(
-      {
-        case: "markChannelRead",
-        value: {
-          channelId: toBigIntId(channelId),
-          lastReadMessageId: toBigIntId(lastReadMessageId),
+    try {
+      await this.subscriptions.ensureJoined(channelId);
+      await this.transport.request(
+        {
+          case: "markChannelRead",
+          value: {
+            channelId: toBigIntId(channelId),
+            lastReadMessageId: toBigIntId(lastReadMessageId),
+          },
         },
-      },
-      "markChannelReadAck",
-    );
+        "markChannelReadAck",
+      );
+    } catch (err) {
+      if (this.dispatchedReadByChannel.get(channelId) === lastReadMessageId) {
+        if (existing) {
+          this.dispatchedReadByChannel.set(channelId, existing);
+        } else {
+          this.dispatchedReadByChannel.delete(channelId);
+        }
+        this.store.update(
+          [
+            CHAT_TOPICS.conversations,
+            CHAT_TOPICS.channel(channelId),
+            CHAT_TOPICS.watermarks(channelId),
+          ],
+          (s) => {
+            const conv = s.conversationsById[channelId];
+            const wm = s.watermarksByChannel[channelId];
+            const shouldRevertWm = wm?.myReadMessageId === lastReadMessageId;
+            const shouldRevertConv =
+              conv?.lastReadMessageId === lastReadMessageId;
+            if (!shouldRevertWm && !shouldRevertConv) return s;
+            return {
+              ...s,
+              conversationsById:
+                conv && shouldRevertConv
+                  ? {
+                      ...s.conversationsById,
+                      [channelId]: {
+                        ...conv,
+                        lastReadMessageId: prevConvRead,
+                        unreadCount: Math.max(
+                          conv.unreadCount,
+                          prevUnreadCount,
+                        ),
+                        hasUnread: conv.hasUnread || prevHasUnread,
+                        localReadWatermarkId: prevLocalReadWatermark,
+                      },
+                    }
+                  : s.conversationsById,
+              watermarksByChannel:
+                wm && shouldRevertWm
+                  ? {
+                      ...s.watermarksByChannel,
+                      [channelId]: {
+                        ...wm,
+                        myReadMessageId: prevMyRead,
+                      },
+                    }
+                  : s.watermarksByChannel,
+            };
+          },
+        );
+      }
+      throw err;
+    }
   }
 
   async markChannelReceived(
@@ -2202,9 +2286,15 @@ export class ChatClient {
       return;
     }
 
+    if (!this.transport.isConnected()) {
+      return;
+    }
+
     const state = this.store.getState();
+    const prevMyReceived =
+      state.watermarksByChannel[channelId]?.myReceivedMessageId ?? null;
     const existing = maxSnowflake(
-      state.watermarksByChannel[channelId]?.myReceivedMessageId,
+      prevMyReceived,
       state.conversationsById[channelId]?.lastReceivedMessageId,
     );
     if (existing && compareSnowflakeAsc(lastReceivedMessageId, existing) <= 0) {
@@ -2224,24 +2314,43 @@ export class ChatClient {
           ...s.watermarksByChannel,
           [channelId]: {
             ...prevWm,
-            myReceivedMessageId: lastReceivedMessageId,
+            myReceivedMessageId:
+              maxSnowflake(prevWm.myReceivedMessageId, lastReceivedMessageId) ??
+              lastReceivedMessageId,
           },
         },
       };
     });
 
-    if (!this.transport.isConnected()) return;
-    await this.subscriptions.ensureJoined(channelId);
-    await this.transport.request(
-      {
-        case: "markChannelReceived",
-        value: {
-          channelId: toBigIntId(channelId),
-          lastReceivedMessageId: toBigIntId(lastReceivedMessageId),
+    try {
+      await this.subscriptions.ensureJoined(channelId);
+      await this.transport.request(
+        {
+          case: "markChannelReceived",
+          value: {
+            channelId: toBigIntId(channelId),
+            lastReceivedMessageId: toBigIntId(lastReceivedMessageId),
+          },
         },
-      },
-      "markChannelReceivedAck",
-    );
+        "markChannelReceivedAck",
+      );
+    } catch (err) {
+      this.store.update([CHAT_TOPICS.watermarks(channelId)], (s) => {
+        const wm = s.watermarksByChannel[channelId];
+        if (!wm || wm.myReceivedMessageId !== lastReceivedMessageId) return s;
+        return {
+          ...s,
+          watermarksByChannel: {
+            ...s.watermarksByChannel,
+            [channelId]: {
+              ...wm,
+              myReceivedMessageId: prevMyReceived,
+            },
+          },
+        };
+      });
+      throw err;
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -3751,6 +3860,7 @@ export class ChatClient {
     this.subscriptions.forgetChannel(channelId);
     this.syncTracker.clearChannel(channelId);
     this.channelsScrolledUp.delete(channelId);
+    this.dispatchedReadByChannel.delete(channelId);
 
     // Clean up orphaned optimistic/failed entries & local preview blobs for this channel.
     const currentOpt = this.store.getState().optimisticByClientId;

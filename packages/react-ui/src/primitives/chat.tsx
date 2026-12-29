@@ -8,6 +8,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ClipboardEvent,
   type DragEvent,
   type FormEvent,
@@ -19,6 +20,8 @@ import {
 } from "react";
 import { DropdownMenu, Popover, Slot } from "radix-ui";
 import type { ChatMessage, SubscriptionMode } from "@chathouse/chat-core";
+import { CHAT_TOPICS, getChatClientStore } from "@chathouse/chat-core/internal";
+import { compareSnowflakeAsc, maxSnowflake } from "@chathouse/shared/internal";
 import {
   downsampleWaveform,
   formatVoiceDuration,
@@ -146,6 +149,115 @@ function isFinePointerDevice(): boolean {
   return window.matchMedia("(pointer: fine)").matches;
 }
 
+interface ChannelReadSnapshot {
+  latestConfirmedMessageId: string | null;
+  latestIncomingMessageId: string | null;
+  knownReadMessageId: string | null;
+  hasUnread: boolean;
+}
+
+const EMPTY_CHANNEL_READ_SNAPSHOT: ChannelReadSnapshot = {
+  latestConfirmedMessageId: null,
+  latestIncomingMessageId: null,
+  knownReadMessageId: null,
+  hasUnread: false,
+};
+
+/**
+ * Synchronously derives channel-scoped read targets from the core store so
+ * switching channels can never expose a previous channel's message ID or race
+ * with parent/child `useEffect` ordering.
+ */
+function useChannelReadSnapshot(channelId: string): ChannelReadSnapshot {
+  const client = useChatClient();
+  const store = getChatClientStore(client);
+  const cacheRef = useRef<{
+    channelId: string;
+    messageIds: readonly string[] | undefined;
+    currentUserId: string | null;
+    myReadMessageId: string | null;
+    convLastReadMessageId: string | null;
+    hasUnread: boolean;
+    snapshot: ChannelReadSnapshot;
+  } | null>(null);
+
+  return useSyncExternalStore(
+    useCallback(
+      (onStoreChange) =>
+        store.subscribeTopics(
+          [
+            CHAT_TOPICS.messages(channelId),
+            CHAT_TOPICS.watermarks(channelId),
+            CHAT_TOPICS.channel(channelId),
+            CHAT_TOPICS.currentUser,
+          ],
+          onStoreChange,
+        ),
+      [store, channelId],
+    ),
+    () => {
+      const s = store.getState();
+      const messageIds = s.timelines[channelId]?.messageIds;
+      const currentUserId = s.currentUserId;
+      const myReadMessageId =
+        s.watermarksByChannel[channelId]?.myReadMessageId ?? null;
+      const conv = s.conversationsById[channelId];
+      const convLastReadMessageId = conv?.lastReadMessageId ?? null;
+      const hasUnread = Boolean(conv?.hasUnread || (conv?.unreadCount ?? 0) > 0);
+      const cached = cacheRef.current;
+
+      if (
+        cached &&
+        cached.channelId === channelId &&
+        cached.messageIds === messageIds &&
+        cached.currentUserId === currentUserId &&
+        cached.myReadMessageId === myReadMessageId &&
+        cached.convLastReadMessageId === convLastReadMessageId &&
+        cached.hasUnread === hasUnread
+      ) {
+        return cached.snapshot;
+      }
+
+      const latestConfirmedMessageId =
+        messageIds && messageIds.length > 0
+          ? (messageIds[messageIds.length - 1] ?? null)
+          : null;
+
+      let latestIncomingMessageId: string | null = null;
+      if (messageIds && messageIds.length > 0) {
+        for (let i = messageIds.length - 1; i >= 0; i--) {
+          const id = messageIds[i]!;
+          const raw = s.messagesById[id];
+          if (!raw) continue;
+          if (currentUserId === null || raw.senderId !== currentUserId) {
+            latestIncomingMessageId = id;
+            break;
+          }
+        }
+      }
+
+      const snapshot: ChannelReadSnapshot = {
+        latestConfirmedMessageId,
+        latestIncomingMessageId,
+        knownReadMessageId:
+          maxSnowflake(myReadMessageId, convLastReadMessageId) ?? null,
+        hasUnread,
+      };
+      cacheRef.current = {
+        channelId,
+        messageIds,
+        currentUserId,
+        myReadMessageId,
+        convLastReadMessageId,
+        hasUnread,
+        snapshot,
+      };
+      return snapshot;
+    },
+    () => EMPTY_CHANNEL_READ_SNAPSHOT,
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Chat.Room
 // ---------------------------------------------------------------------------
@@ -189,9 +301,10 @@ export const ChatRoomPrimitive = forwardRef<
   }, []);
   const [isAtBottom, setIsAtBottomState] = useState(true);
   const [unseenBelowCount, setUnseenBelowCount] = useState(0);
-  const [latestConfirmedMessageId, setLatestConfirmedMessageId] = useState<
-    string | null
-  >(null);
+  const { latestConfirmedMessageId } = useChannelReadSnapshot(channelId);
+  const setLatestConfirmedMessageId = useCallback((_id: string | null) => {
+    // Derived synchronously from the core store per channelId; retained for API compatibility.
+  }, []);
   const [highlightedMessageId, setHighlightedMessageId] = useState<
     string | null
   >(null);
@@ -284,7 +397,6 @@ export const ChatRoomPrimitive = forwardRef<
     setEditingMessageState(null);
     setIsAtBottom(true);
     setUnseenBelowCount(0);
-    setLatestConfirmedMessageId(null);
     setHighlightedMessageId(null);
     setActiveMessageId(null);
     messageNodesRef.current.clear();
@@ -449,7 +561,6 @@ export const ChatMessageListPrimitive = forwardRef<
     setIsAtBottom,
     unseenBelowCount,
     setUnseenBelowCount,
-    setLatestConfirmedMessageId,
     setActiveMessageId,
     registerScrollToBottom,
   } = useChatRoomContext();
@@ -466,10 +577,6 @@ export const ChatMessageListPrimitive = forwardRef<
     pageSize,
     subscribe: "manual",
   });
-
-  useEffect(() => {
-    setLatestConfirmedMessageId(latestConfirmedMessageId);
-  }, [latestConfirmedMessageId, setLatestConfirmedMessageId]);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const setRefs = useCallback(
@@ -1709,21 +1816,54 @@ export interface ChatReadObserverProps {
 }
 
 export function ChatReadObserver({ latestMessageId }: ChatReadObserverProps) {
-  const { channelId, latestConfirmedMessageId } = useChatRoomContext();
+  const { channelId, isAtBottom } = useChatRoomContext();
+  const { status } = useChatStatus();
   const { markRead } = useReadReceipts(channelId);
-  const effectiveLatestId = latestMessageId ?? latestConfirmedMessageId;
+  const {
+    latestConfirmedMessageId,
+    latestIncomingMessageId,
+    knownReadMessageId,
+    hasUnread,
+  } = useChannelReadSnapshot(channelId);
+
+  const effectiveLatestId = useMemo(() => {
+    if (latestMessageId !== undefined) return latestMessageId;
+    if (!latestConfirmedMessageId) return null;
+    const hasUnreadIncoming =
+      latestIncomingMessageId !== null &&
+      (knownReadMessageId === null ||
+        compareSnowflakeAsc(latestIncomingMessageId, knownReadMessageId) > 0);
+    if (hasUnreadIncoming || hasUnread) {
+      return latestConfirmedMessageId;
+    }
+    return null;
+  }, [
+    latestMessageId,
+    latestConfirmedMessageId,
+    latestIncomingMessageId,
+    knownReadMessageId,
+    hasUnread,
+  ]);
+
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   const isVisibleRef = useRef(false);
 
   const flushRead = useCallback(() => {
-    if (!effectiveLatestId || !isVisibleRef.current) return;
+    if (!effectiveLatestId || status !== "connected") return;
+    const node = sentinelRef.current;
+    const atViewportBottom =
+      typeof IntersectionObserver === "undefined"
+        ? isAtBottom
+        : isVisibleRef.current ||
+          (isAtBottom && node !== null && node.getClientRects().length > 0);
+    if (!atViewportBottom) return;
     if (typeof document !== "undefined") {
       if (document.visibilityState !== "visible") return;
       if (typeof document.hasFocus === "function" && !document.hasFocus())
         return;
     }
     void markRead(effectiveLatestId).catch(() => {});
-  }, [effectiveLatestId, markRead]);
+  }, [effectiveLatestId, status, isAtBottom, markRead]);
 
   const flushReadRef = useRef(flushRead);
   flushReadRef.current = flushRead;
@@ -1735,14 +1875,14 @@ export function ChatReadObserver({ latestMessageId }: ChatReadObserverProps) {
     let observer: IntersectionObserver | null = null;
     if (!node || typeof IntersectionObserver === "undefined") {
       isVisibleRef.current = true;
-      flushReadRef.current();
     } else {
+      isVisibleRef.current = false;
       observer = new IntersectionObserver(
         (entries) => {
           isVisibleRef.current = entries.some((e) => e.isIntersecting);
           if (isVisibleRef.current) flushReadRef.current();
         },
-        { threshold: 0.1 },
+        { threshold: 0 },
       );
       observer.observe(node);
     }
@@ -1759,7 +1899,7 @@ export function ChatReadObserver({ latestMessageId }: ChatReadObserverProps) {
         window.removeEventListener("focus", onReturn);
       }
     };
-  }, []);
+  }, [channelId]);
 
   useEffect(() => {
     flushRead();

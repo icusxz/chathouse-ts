@@ -503,6 +503,12 @@
   gap: 0.55rem;
 }
 
+[data-ch-read-sentinel] {
+  height: 1px;
+  flex-shrink: 0;
+  pointer-events: none;
+}
+
 .ch-jump-bottom-btn {
   position: absolute;
   left: 50%;

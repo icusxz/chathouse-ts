@@ -1353,4 +1353,177 @@ describe("@chathouse/react-ui drop-in components", () => {
 
     client.destroy();
   });
+
+  it("marks the target channel's unread message read on channel switch and on focus after background open", () => {
+    const client = createChatClient({
+      baseUrl: "https://mock.chathouse.local",
+      session: { token: "tok" },
+      userId: "me",
+      options: {
+        autoConnect: false,
+        autoJoinConversationsInBackground: false,
+        tabHiddenDowngradeDelayMs: 0,
+      },
+      platform: { fetch: async () => new Response("{}", { status: 200 }) },
+    });
+
+    const makeConv = (
+      channelId: string,
+      peerId: string,
+      lastMsgId: string,
+      lastReadId: string | null,
+      unreadCount: number,
+    ) => ({
+      channelId,
+      channelType: "dm" as const,
+      name: null,
+      displayTitle: peerId,
+      isPublic: false,
+      metadata: {},
+      createdAt: 1_700_000_000_000,
+      otherUser: {
+        userId: peerId,
+        displayName: peerId,
+        avatarUrl: null,
+        isOnline: true,
+        joinedAt: 1_700_000_000_000,
+        lastReceivedMessageId: null,
+        lastReadMessageId: null,
+      },
+      lastReceivedMessageId: null,
+      lastReadMessageId: lastReadId,
+      lastMessage: {
+        messageId: lastMsgId,
+        senderId: peerId,
+        sender: null,
+        previewText: "hi",
+        isDeleted: false,
+        attachmentCount: 0,
+        createdAt: 1_700_000_001_000,
+      },
+      unreadCount,
+      hasUnread: unreadCount > 0,
+      mutedUntil: null,
+    });
+
+    const tlA = createEmptyTimeline();
+    tlA.messageIds = ["900"];
+    const tlB = createEmptyTimeline();
+    tlB.initialized = true;
+    tlB.messageIds = ["800"];
+    const tlC = createEmptyTimeline();
+    tlC.messageIds = ["950"];
+
+    getChatClientStore(client).update(
+      [
+        CHAT_TOPICS.connection,
+        CHAT_TOPICS.conversations,
+        CHAT_TOPICS.messages("10"),
+        CHAT_TOPICS.messages("20"),
+        CHAT_TOPICS.messages("30"),
+      ],
+      (s) => {
+        const conversationsById = {
+          "10": makeConv("10", "alice", "900", "700", 1),
+          "20": makeConv("20", "bob", "800", "800", 0),
+          "30": makeConv("30", "carol", "950", "700", 1),
+        };
+        return {
+          ...s,
+          connection: { status: "connected", latencyMs: 12, error: null },
+          conversationsById,
+          sortedConversationIds:
+            sortConversationIdsByActivity(conversationsById),
+          inbox: { ...s.inbox, initialized: true },
+          timelines: { "10": tlA, "20": tlB, "30": tlC },
+          messagesById: {
+            "800": {
+              id: "800",
+              channelId: "20",
+              senderId: "bob",
+              content: "Already read",
+              createdAt: 1_700_000_001_000,
+              editedAt: null,
+              deletedAt: null,
+              attachments: [],
+              metadata: {},
+              replyToId: null,
+              forwardedFrom: null,
+            },
+            "900": {
+              id: "900",
+              channelId: "10",
+              senderId: "alice",
+              content: "New unread in A",
+              createdAt: 1_700_000_002_000,
+              editedAt: null,
+              deletedAt: null,
+              attachments: [],
+              metadata: {},
+              replyToId: null,
+              forwardedFrom: null,
+            },
+            "950": {
+              id: "950",
+              channelId: "30",
+              senderId: "carol",
+              content: "Background notification msg",
+              createdAt: 1_700_000_003_000,
+              editedAt: null,
+              deletedAt: null,
+              attachments: [],
+              metadata: {},
+              replyToId: null,
+              forwardedFrom: null,
+            },
+          },
+        };
+      },
+    );
+
+    const markReadSpy = vi
+      .spyOn(client, "markChannelRead")
+      .mockResolvedValue(undefined);
+    const hasFocusSpy = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+
+    try {
+      const { rerender } = render(
+        <ChatProvider client={client}>
+          <ChatApp channelId="20" />
+        </ChatProvider>,
+      );
+      expect(markReadSpy).not.toHaveBeenCalled();
+
+      // Scenario 1: focused switch from Chat B ("20", msg "800") -> Chat A ("10", unread msg "900").
+      // Must mark ("10", "900"), never stale ("10", "800") and never wiped to null.
+      rerender(
+        <ChatProvider client={client}>
+          <ChatApp channelId="10" />
+        </ChatProvider>,
+      );
+      expect(markReadSpy).toHaveBeenCalledTimes(1);
+      expect(markReadSpy).toHaveBeenCalledWith("10", "900");
+
+      markReadSpy.mockClear();
+
+      // Scenario 2: background notification click opens Chat C ("30", unread msg "950") while unfocused,
+      // then OS finishes focusing the window.
+      hasFocusSpy.mockReturnValue(false);
+      rerender(
+        <ChatProvider client={client}>
+          <ChatApp channelId="30" />
+        </ChatProvider>,
+      );
+      expect(markReadSpy).not.toHaveBeenCalled();
+
+      hasFocusSpy.mockReturnValue(true);
+      fireEvent(window, new Event("focus"));
+      expect(markReadSpy).toHaveBeenCalledTimes(1);
+      expect(markReadSpy).toHaveBeenCalledWith("30", "950");
+    } finally {
+      hasFocusSpy.mockRestore();
+      markReadSpy.mockRestore();
+      client.destroy();
+    }
+  });
 });
