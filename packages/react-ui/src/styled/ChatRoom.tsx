@@ -8,7 +8,6 @@ import {
 } from "@chathouse/chat-react";
 import { Chat, useChatRoomContext } from "../primitives/chat";
 import { CollapsibleText } from "../text/CollapsibleText";
-import { MarkdownText } from "../text/markdown";
 import {
   ArrowDownIcon,
   ArrowLeftIcon,
@@ -31,9 +30,7 @@ export interface ChatRoomProps {
   showMuteToggle?: boolean;
   /** Enable browser voice note recording when supported and permitted by app config (default `true`). */
   enableVoiceRecording?: boolean;
-  /** Render message text using safe Markdown formatting (default `false`, plain text). */
-  enableMarkdown?: boolean;
-  /** Optional custom renderer for non-deleted message text (overrides plain-text / Markdown rendering). */
+  /** Optional custom renderer for non-deleted message text (e.g. Markdown, mentions, or rich links). */
   renderMessageContent?: (message: ChatMessage) => ReactNode;
   onForwardMessage?: (message: ChatMessage) => void;
   /** Notified whenever the message list crosses the bottom scroll threshold. */
@@ -58,7 +55,6 @@ function StyledMessageRow({
   showAvatar,
   groupPosition,
   groupedWithPrev,
-  enableMarkdown,
   renderMessageContent,
   onForward,
 }: {
@@ -67,7 +63,6 @@ function StyledMessageRow({
   showAvatar: boolean;
   groupPosition: MessageGroupPosition;
   groupedWithPrev: boolean;
-  enableMarkdown: boolean;
   renderMessageContent?: (msg: ChatMessage) => ReactNode;
   onForward?: (msg: ChatMessage) => void;
 }) {
@@ -121,8 +116,6 @@ function StyledMessageRow({
                 <CollapsibleText rawText={message.content} variant="chat">
                   {renderMessageContent ? (
                     renderMessageContent(message)
-                  ) : enableMarkdown ? (
-                    <MarkdownText text={message.content} />
                   ) : (
                     <div>{message.content}</div>
                   )}
@@ -281,7 +274,6 @@ export function ChatRoom({
   backButtonMobileOnly = false,
   showMuteToggle = true,
   enableVoiceRecording = true,
-  enableMarkdown = false,
   renderMessageContent,
   onForwardMessage,
   onAtBottomChange,
@@ -333,7 +325,9 @@ export function ChatRoom({
                 <span
                   className="ch-presence-dot"
                   data-online={channel.otherUser!.isOnline ? "true" : "false"}
-                  aria-label={channel.otherUser!.isOnline ? "Online" : "Offline"}
+                  aria-label={
+                    channel.otherUser!.isOnline ? "Online" : "Offline"
+                  }
                 />
               ) : null}
             </span>
@@ -462,7 +456,6 @@ export function ChatRoom({
                       showAvatar={showAvatar}
                       groupPosition={groupPosition}
                       groupedWithPrev={sameAsPrev}
-                      enableMarkdown={enableMarkdown}
                       renderMessageContent={renderMessageContent}
                       onForward={onForwardMessage}
                     />

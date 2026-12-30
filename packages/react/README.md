@@ -26,7 +26,10 @@ export function App({ userId }: { userId: string }) {
         session: {
           sessionKey: userId,
           storage: createWebStorage("local"),
-          getSession: () => fetch("/api/chat/session", { method: "POST" }).then((r) => r.json()),
+          getSession: () =>
+            fetch("/api/chat/session", { method: "POST" }).then((r) =>
+              r.json(),
+            ),
         },
       }}
     >

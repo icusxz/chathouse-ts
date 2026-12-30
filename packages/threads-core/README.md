@@ -17,7 +17,8 @@ const client = createThreadsClient({
   baseUrl: "https://threads.example.com",
   userId: "user_123",
   session: {
-    getSession: () => fetch("/api/threads/session", { method: "POST" }).then((r) => r.json()),
+    getSession: () =>
+      fetch("/api/threads/session", { method: "POST" }).then((r) => r.json()),
   },
 });
 

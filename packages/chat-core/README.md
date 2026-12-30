@@ -17,7 +17,8 @@ const client = createChatClient({
   baseUrl: "https://chat.example.com",
   userId: "user_123",
   session: {
-    getSession: () => fetch("/api/chat/session", { method: "POST" }).then((r) => r.json()),
+    getSession: () =>
+      fetch("/api/chat/session", { method: "POST" }).then((r) => r.json()),
   },
 });
 

@@ -203,7 +203,9 @@ function useChannelReadSnapshot(channelId: string): ChannelReadSnapshot {
         s.watermarksByChannel[channelId]?.myReadMessageId ?? null;
       const conv = s.conversationsById[channelId];
       const convLastReadMessageId = conv?.lastReadMessageId ?? null;
-      const hasUnread = Boolean(conv?.hasUnread || (conv?.unreadCount ?? 0) > 0);
+      const hasUnread = Boolean(
+        conv?.hasUnread || (conv?.unreadCount ?? 0) > 0,
+      );
       const cached = cacheRef.current;
 
       if (
@@ -1665,8 +1667,7 @@ export function ChatMessageActions({
 
   if (message.isDeleted) return null;
 
-  const resolvedOpen =
-    open !== undefined ? open : actionsControl?.actionsOpen;
+  const resolvedOpen = open !== undefined ? open : actionsControl?.actionsOpen;
 
   const canReact =
     message.status !== "sending" &&
@@ -1985,7 +1986,10 @@ export function ChatComposerPrimitive({
 
   const recorder = useVoiceRecorder({
     enabled:
-      enableVoiceRecording && !disabled && !editingMessage && !attachmentsDisabled,
+      enableVoiceRecording &&
+      !disabled &&
+      !editingMessage &&
+      !attachmentsDisabled,
     maxDurationMs: maxVoiceDurationMs,
     onError: (err) => onError?.(err),
   });

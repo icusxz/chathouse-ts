@@ -2173,10 +2173,8 @@ export class ChatClient {
         };
         const caughtUp =
           !conv?.lastMessage ||
-          compareSnowflakeAsc(
-            lastReadMessageId,
-            conv.lastMessage.messageId,
-          ) >= 0;
+          compareSnowflakeAsc(lastReadMessageId, conv.lastMessage.messageId) >=
+            0;
         return {
           ...s,
           conversationsById: conv

@@ -1,6 +1,12 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createChatClient } from "@chathouse/chat-core";
 import {
@@ -1053,7 +1059,9 @@ describe("@chathouse/react-ui drop-in components", () => {
   it("declares touch tool-hiding rules after .ch-icon-btn and scopes hover reveal to fine pointers in styles.css", () => {
     const css = readFileSync(resolve(__dirname, "styles.css"), "utf8");
     const iconBtnIdx = css.indexOf(".ch-icon-btn {");
-    const touchQueryIdx = css.indexOf("@media (hover: none), (pointer: coarse)");
+    const touchQueryIdx = css.indexOf(
+      "@media (hover: none), (pointer: coarse)",
+    );
     const desktopHideIdx = css.indexOf(
       ".ch-message-tools .ch-message-tool-desktop",
     );
@@ -1065,9 +1073,7 @@ describe("@chathouse/react-ui drop-in components", () => {
     expect(touchQueryIdx).toBeGreaterThan(iconBtnIdx);
     expect(desktopHideIdx).toBeGreaterThan(touchQueryIdx);
     expect(fineHoverIdx).toBeGreaterThan(-1);
-    expect(css).not.toMatch(
-      /^\.ch-message:hover \.ch-message-tools/m,
-    );
+    expect(css).not.toMatch(/^\.ch-message:hover \.ch-message-tools/m);
   });
 
   it("hides sender names in 1-on-1 DMs, keeps them in groups, and collapses repeated avatars per burst", () => {
@@ -1299,12 +1305,16 @@ describe("@chathouse/react-ui drop-in components", () => {
     expect(dmMsg("601").getAttribute("data-group-position")).toBe("first");
     expect(dmMsg("601").getAttribute("data-grouped-prev")).toBe("false");
     expect(dmMsg("601").querySelector(".ch-message-avatar")).toBeNull();
-    expect(dmMsg("601").querySelector(".ch-message-avatar-spacer")).not.toBeNull();
+    expect(
+      dmMsg("601").querySelector(".ch-message-avatar-spacer"),
+    ).not.toBeNull();
 
     expect(dmMsg("602").getAttribute("data-group-position")).toBe("middle");
     expect(dmMsg("602").getAttribute("data-grouped-prev")).toBe("true");
     expect(dmMsg("602").querySelector(".ch-message-avatar")).toBeNull();
-    expect(dmMsg("602").querySelector(".ch-message-avatar-spacer")).not.toBeNull();
+    expect(
+      dmMsg("602").querySelector(".ch-message-avatar-spacer"),
+    ).not.toBeNull();
 
     expect(dmMsg("603").getAttribute("data-group-position")).toBe("last");
     expect(dmMsg("603").getAttribute("data-grouped-prev")).toBe("true");
@@ -1339,7 +1349,9 @@ describe("@chathouse/react-ui drop-in components", () => {
       "Alice",
     );
     expect(grpMsg("701").querySelector(".ch-message-avatar")).toBeNull();
-    expect(grpMsg("701").querySelector(".ch-message-avatar-spacer")).not.toBeNull();
+    expect(
+      grpMsg("701").querySelector(".ch-message-avatar-spacer"),
+    ).not.toBeNull();
 
     expect(grpMsg("702").querySelector(".ch-message-sender")).toBeNull();
     expect(grpMsg("702").querySelector(".ch-message-avatar")).not.toBeNull();
@@ -1626,9 +1638,9 @@ describe("@chathouse/react-ui drop-in components", () => {
 
       fireEvent.click(toggle);
       expect(
-        screen.getByRole("button", { name: "Show less" }).getAttribute(
-          "aria-expanded",
-        ),
+        screen
+          .getByRole("button", { name: "Show less" })
+          .getAttribute("aria-expanded"),
       ).toBe("true");
       expect(
         container.querySelectorAll(
@@ -1638,16 +1650,16 @@ describe("@chathouse/react-ui drop-in components", () => {
 
       fireEvent.click(screen.getByRole("button", { name: "Show less" }));
       expect(
-        screen.getByRole("button", { name: "Read more" }).getAttribute(
-          "aria-expanded",
-        ),
+        screen
+          .getByRole("button", { name: "Read more" })
+          .getAttribute("aria-expanded"),
       ).toBe("false");
     } finally {
       client.destroy();
     }
   });
 
-  it("folds long thread comments and supports opt-in safe Markdown and custom renderers", () => {
+  it("folds long thread comments and supports custom renderCommentBody", () => {
     const client = createThreadsClient({
       baseUrl: "https://mock-threads.chathouse.local",
       session: { token: "tok" },
@@ -1656,37 +1668,25 @@ describe("@chathouse/react-ui drop-in components", () => {
       platform: { fetch: async () => new Response("{}", { status: 200 }) },
     });
 
-    const richBody = [
-      "Check **bold**, *italic*, ~~strike~~, `inline_code`, and user_id_foo with 2 * 3 * 4.",
-      "Visit [Docs](https://chathouse.dev/docs) or https://example.com/a_(b).",
-      "Unsafe: [xss](javascript:alert(1)) and ![pixel](https://evil.example/p.png) and <script>alert(1)</script>",
-      "> Quoted line",
-      "- First item",
-      "- Second item",
-      "```ts",
-      "const x = 1;",
-      "```",
-    ].join("\n");
-
     const longCommentBody = Array.from(
       { length: 16 },
       (_, idx) => `Paragraph line ${idx + 1}`,
     ).join("\n");
 
-    const bKey = makeBranchKey("post-md", null, "hot");
+    const bKey = makeBranchKey("post-fold", null, "hot");
     getThreadsClientStore(client).update(
-      [THREADS_TOPICS.thread("post-md"), THREADS_TOPICS.branch(bKey)],
+      [THREADS_TOPICS.thread("post-fold"), THREADS_TOPICS.branch(bKey)],
       (s) => {
-        const branch = createEmptyBranch("post-md", null, "hot");
+        const branch = createEmptyBranch("post-fold", null, "hot");
         branch.commentIds = ["c1", "c2"];
         branch.total = 2;
         branch.initialized = true;
         return {
           ...s,
           threadsById: {
-            "post-md": {
-              id: "post-md",
-              title: "Formatting Test",
+            "post-fold": {
+              id: "post-fold",
+              title: "Folding Test",
               subtitle: null,
               body: null,
               isLocked: false,
@@ -1702,11 +1702,11 @@ describe("@chathouse/react-ui drop-in components", () => {
           commentsById: {
             c1: {
               id: "c1",
-              threadId: "post-md",
+              threadId: "post-fold",
               parentId: null,
               depth: 0,
               authorId: "alice",
-              body: richBody,
+              body: "Short **plain** comment",
               attachments: [],
               upvotes: 1,
               downvotes: 0,
@@ -1720,7 +1720,7 @@ describe("@chathouse/react-ui drop-in components", () => {
             },
             c2: {
               id: "c2",
-              threadId: "post-md",
+              threadId: "post-fold",
               parentId: null,
               depth: 0,
               authorId: "bob",
@@ -1743,74 +1743,28 @@ describe("@chathouse/react-ui drop-in components", () => {
     );
 
     try {
-      // 1. Default (`enableMarkdown` omitted / false): plain text, no Markdown elements
       const { container, rerender } = render(
         <ThreadsProvider client={client}>
-          <ThreadView threadId="post-md" />
+          <ThreadView threadId="post-fold" />
         </ThreadsProvider>,
       );
 
-      expect(container.querySelector("[data-ch-markdown]")).toBeNull();
+      // Default renders plain text and folds only the long comment
       expect(container.querySelector("strong")).toBeNull();
-      expect(container.querySelector("a")).toBeNull();
-      // Long comment (`c2`, 16 lines) is folded by default
-      const readMore = screen.getByRole("button", { name: "Read more" });
-      expect(readMore).toBeTruthy();
-      fireEvent.click(readMore);
+      expect(screen.getByText("Short **plain** comment")).toBeTruthy();
+
+      const readMoreButtons = screen.getAllByRole("button", {
+        name: "Read more",
+      });
+      expect(readMoreButtons).toHaveLength(1);
+      fireEvent.click(readMoreButtons[0]!);
       expect(screen.getByRole("button", { name: "Show less" })).toBeTruthy();
 
-      // 2. Opt-in `enableMarkdown={true}`: safe subset rendered, XSS & images blocked
-      rerender(
-        <ThreadsProvider client={client}>
-          <ThreadView threadId="post-md" enableMarkdown />
-        </ThreadsProvider>,
-      );
-
-      expect(container.querySelector("strong")?.textContent).toBe("bold");
-      expect(container.querySelector("em")?.textContent).toBe("italic");
-      expect(container.querySelector("del")?.textContent).toBe("strike");
-      expect(container.querySelector("[data-ch-md-code]")?.textContent).toBe(
-        "inline_code",
-      );
-      expect(
-        container.querySelector("[data-ch-md-pre] code")?.textContent,
-      ).toBe("const x = 1;");
-      expect(container.querySelector("blockquote")?.textContent).toBe(
-        "Quoted line",
-      );
-      expect(
-        Array.from(container.querySelectorAll("ul li")).map(
-          (n) => n.textContent,
-        ),
-      ).toEqual(["First item", "Second item"]);
-
-      // snake_case & math remain plain text (only one <em> from `*italic*`)
-      expect(container.querySelectorAll("em")).toHaveLength(1);
-      expect(container.textContent).toContain("user_id_foo");
-      expect(container.textContent).toContain("2 * 3 * 4");
-
-      // Safe links only; javascript: rejected; raw <script> and external <img> never created
-      const links = Array.from(container.querySelectorAll("a"));
-      expect(links.map((a) => a.getAttribute("href"))).toEqual([
-        "https://chathouse.dev/docs",
-        "https://example.com/a_(b)",
-        "https://evil.example/p.png",
-      ]);
-      for (const a of links) {
-        expect(a.getAttribute("target")).toBe("_blank");
-        expect(a.getAttribute("rel")).toBe("noopener noreferrer nofollow");
-      }
-      expect(container.querySelector("script")).toBeNull();
-      expect(container.querySelector("img")).toBeNull();
-      expect(container.textContent).toContain("<script>alert(1)</script>");
-      expect(container.textContent).toContain("[xss](javascript:alert(1))");
-
-      // 3. Custom `renderCommentBody` overrides built-in plain/Markdown rendering
+      // Custom `renderCommentBody` overrides body rendering while preserving folding
       rerender(
         <ThreadsProvider client={client}>
           <ThreadView
-            threadId="post-md"
-            enableMarkdown
+            threadId="post-fold"
             renderCommentBody={(c) => (
               <span data-testid={`custom-${c.id}`}>Custom: {c.id}</span>
             )}
@@ -1818,13 +1772,13 @@ describe("@chathouse/react-ui drop-in components", () => {
         </ThreadsProvider>,
       );
       expect(screen.getByTestId("custom-c1").textContent).toBe("Custom: c1");
-      expect(container.querySelector("[data-ch-markdown]")).toBeNull();
+      expect(screen.getByTestId("custom-c2").textContent).toBe("Custom: c2");
     } finally {
       client.destroy();
     }
   });
 
-  it("supports opt-in enableMarkdown and renderMessageContent on ChatApp", () => {
+  it("supports custom renderMessageContent on ChatApp while keeping plain text default", () => {
     const client = createChatClient({
       baseUrl: "https://mock.chathouse.local",
       session: { token: "tok" },
@@ -1898,23 +1852,11 @@ describe("@chathouse/react-ui drop-in components", () => {
       expect(container.querySelector("strong")).toBeNull();
       expect(screen.getByText("Ship **fast** with `ChatHouse`")).toBeTruthy();
 
-      // Opt-in Markdown
-      rerender(
-        <ChatProvider client={client}>
-          <ChatApp initialChannelId="10" enableMarkdown />
-        </ChatProvider>,
-      );
-      expect(container.querySelector("strong")?.textContent).toBe("fast");
-      expect(container.querySelector("[data-ch-md-code]")?.textContent).toBe(
-        "ChatHouse",
-      );
-
       // Custom renderer override
       rerender(
         <ChatProvider client={client}>
           <ChatApp
             initialChannelId="10"
-            enableMarkdown
             renderMessageContent={(msg) => (
               <span data-testid="custom-msg">{msg.content.toUpperCase()}</span>
             )}
